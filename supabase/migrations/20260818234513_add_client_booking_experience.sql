@@ -38,25 +38,16 @@ alter table public.clients
   add column if not exists user_id uuid references auth.users(id) on delete set null,
   add column if not exists emergency_contact_name text,
   add column if not exists emergency_contact_phone text,
-  add column if not exists experience_level text,
   add column if not exists updated_at timestamptz not null default now();
-
-alter table public.clients
-  drop constraint if exists clients_experience_level_check;
-
-alter table public.clients
-  add constraint clients_experience_level_check
-  check (
-    experience_level is null
-    or experience_level in ('beginner', 'intermediate', 'advanced', 'professional')
-  );
 
 create unique index if not exists clients_user_id_unique
 on public.clients (user_id)
 where user_id is not null;
 
-create index if not exists clients_email_lower_idx
-on public.clients (lower(email))
+drop index if exists public.clients_email_lower_idx;
+
+create index clients_email_lower_idx
+on public.clients (lower(trim(email)))
 where email is not null and user_id is null;
 
 drop trigger if exists clients_set_updated_at on public.clients;
@@ -84,35 +75,28 @@ end;
 
 alter table public.classes
   add column if not exists duration_minutes integer not null default 60,
-  add column if not exists capacity integer not null default 12,
   add column if not exists is_client_bookable boolean not null default true,
   add column if not exists coach_user_id uuid references auth.users(id) on delete set null;
 
 alter table public.classes
-  drop constraint if exists classes_duration_minutes_check,
-  drop constraint if exists classes_capacity_check;
+  drop constraint if exists classes_duration_minutes_check;
 
 alter table public.classes
-  add constraint classes_duration_minutes_check check (duration_minutes between 15 and 480),
-  add constraint classes_capacity_check check (capacity between 1 and 500);
+  add constraint classes_duration_minutes_check check (duration_minutes between 15 and 480);
 
 update public.classes
-set capacity = 1,
-    is_client_bookable = false
+set is_client_bookable = false
 where class_type = 'Personal Training';
 
 alter table public.class_templates
   add column if not exists duration_minutes integer not null default 60,
-  add column if not exists capacity integer not null default 12,
   add column if not exists is_client_bookable boolean not null default true;
 
 alter table public.class_templates
-  drop constraint if exists class_templates_duration_minutes_check,
-  drop constraint if exists class_templates_capacity_check;
+  drop constraint if exists class_templates_duration_minutes_check;
 
 alter table public.class_templates
-  add constraint class_templates_duration_minutes_check check (duration_minutes between 15 and 480),
-  add constraint class_templates_capacity_check check (capacity between 1 and 500);
+  add constraint class_templates_duration_minutes_check check (duration_minutes between 15 and 480);
 
 create table if not exists public.gym_settings (
   id boolean primary key default true check (id),
@@ -296,8 +280,7 @@ grant update (
   instagram_handle,
   email,
   emergency_contact_name,
-  emergency_contact_phone,
-  experience_level
+  emergency_contact_phone
 ) on public.clients to authenticated;
 
 drop policy if exists "Clients can view their own profile" on public.clients;
@@ -440,6 +423,8 @@ as $$
 declare
   v_user_id uuid := (select auth.uid());
   v_email text;
+  v_first_name text;
+  v_last_name text;
   v_client_id bigint;
   v_match_count integer;
 begin
@@ -456,11 +441,15 @@ begin
     return v_client_id;
   end if;
 
-  select u.email
-  into v_email
+  select
+    u.email,
+    nullif(trim(u.raw_user_meta_data ->> 'first_name'), ''),
+    nullif(trim(u.raw_user_meta_data ->> 'last_name'), '')
+  into v_email, v_first_name, v_last_name
   from auth.users as u
   where u.id = v_user_id
-    and u.email_confirmed_at is not null;
+    and u.email_confirmed_at is not null
+  for update;
 
   if v_email is null then
     return null;
@@ -473,15 +462,32 @@ begin
     and c.email is not null
     and lower(trim(c.email)) = lower(trim(v_email));
 
-  if v_match_count <> 1 then
-    return null;
+  if v_match_count > 1 then
+    raise exception 'Multiple unlinked client profiles use this email address';
   end if;
 
-  update public.clients as c
-  set user_id = v_user_id
-  where c.id = v_client_id
-    and c.user_id is null
-  returning c.id into v_client_id;
+  if v_match_count = 1 then
+    update public.clients as c
+    set user_id = v_user_id
+    where c.id = v_client_id
+      and c.user_id is null
+    returning c.id into v_client_id;
+
+    return v_client_id;
+  end if;
+
+  insert into public.clients (user_id, first_name, last_name, email)
+  values (
+    v_user_id,
+    coalesce(
+      v_first_name,
+      nullif(initcap(trim(regexp_replace(split_part(v_email, '@', 1), '[._+-]+', ' ', 'g'))), ''),
+      'Member'
+    ),
+    coalesce(v_last_name, ''),
+    v_email
+  )
+  returning id into v_client_id;
 
   return v_client_id;
 end;
@@ -502,7 +508,6 @@ returns table (
   starts_at timestamptz,
   ends_at timestamptz,
   coach_name text,
-  spots_remaining integer,
   is_booked boolean
 )
 language plpgsql
@@ -553,7 +558,6 @@ begin
     scheduled_date,
     start_time,
     duration_minutes,
-    capacity,
     is_client_bookable
   )
   select
@@ -563,7 +567,6 @@ begin
     generated.day::date,
     ct.start_time,
     ct.duration_minutes,
-    ct.capacity,
     ct.is_client_bookable
   from public.class_templates as ct
   cross join generate_series(v_start_date, v_end_date, interval '1 day') as generated(day)
@@ -591,7 +594,6 @@ begin
       session_time.starts_at,
       session_time.starts_at + make_interval(mins => c.duration_minutes) as ends_at,
       coalesce(cp.display_name, 'Gonza Boxing')::text as coach_name,
-      greatest(c.capacity - coalesce(roster.reserved_count, 0), 0)::integer as spots_remaining,
       exists (
         select 1
         from public.bookings as own_booking
@@ -605,11 +607,6 @@ begin
       select ((c.scheduled_date + c.start_time) at time zone gs.timezone) as starts_at
     ) as session_time
     left join public.coach_profiles as cp on cp.user_id = c.coach_user_id
-    left join lateral (
-      select count(*)::integer as reserved_count
-      from public.attendance as a
-      where a.class_id = c.id
-    ) as roster on true
     where gs.id
       and c.class_type <> 'Personal Training'
       and c.is_client_bookable
@@ -627,7 +624,6 @@ begin
       ca.starts_at,
       ca.ends_at,
       cp.display_name::text as coach_name,
-      1::integer as spots_remaining,
       false as is_booked
     from public.coach_availability as ca
     join public.coach_profiles as cp on cp.user_id = ca.coach_user_id
@@ -661,12 +657,10 @@ declare
   v_title text;
   v_starts_at timestamptz;
   v_ends_at timestamptz;
-  v_capacity integer;
   v_is_bookable boolean;
   v_class_type text;
   v_coach_name text;
   v_timezone text;
-  v_reserved_count integer;
   v_client_package_id bigint;
   v_is_unlimited boolean := false;
   v_remaining_after integer;
@@ -690,7 +684,6 @@ begin
     c.title,
     ((c.scheduled_date + c.start_time) at time zone gs.timezone),
     ((c.scheduled_date + c.start_time) at time zone gs.timezone) + make_interval(mins => c.duration_minutes),
-    c.capacity,
     c.is_client_bookable,
     c.class_type,
     coalesce(cp.display_name, 'Gonza Boxing'),
@@ -700,7 +693,6 @@ begin
     v_title,
     v_starts_at,
     v_ends_at,
-    v_capacity,
     v_is_bookable,
     v_class_type,
     v_coach_name,
@@ -742,15 +734,6 @@ begin
       and a.client_id = v_client_id
   ) then
     raise exception 'You are already on this class roster';
-  end if;
-
-  select count(*)::integer
-  into v_reserved_count
-  from public.attendance as a
-  where a.class_id = p_class_id;
-
-  if v_reserved_count >= v_capacity then
-    raise exception 'This class is full';
   end if;
 
   select cp.id, p.is_unlimited
@@ -944,7 +927,6 @@ begin
     scheduled_date,
     start_time,
     duration_minutes,
-    capacity,
     is_client_bookable,
     coach_user_id
   )
@@ -954,7 +936,6 @@ begin
     (v_starts_at at time zone v_timezone)::date,
     (v_starts_at at time zone v_timezone)::time,
     v_duration_minutes,
-    1,
     false,
     v_coach_user_id
   )
@@ -1518,7 +1499,6 @@ begin
     scheduled_date,
     start_time,
     duration_minutes,
-    capacity,
     is_client_bookable
   )
   select
@@ -1528,7 +1508,6 @@ begin
     generated.day::date,
     ct.start_time,
     ct.duration_minutes,
-    ct.capacity,
     ct.is_client_bookable
   from public.class_templates as ct
   cross join generate_series(p_start_date, p_end_date, interval '1 day') as generated(day)

@@ -555,7 +555,6 @@ export default function HomeScreen() {
       scheduled_date: selectedDate,
       start_time: timeString,
       duration_minutes: 60,
-      capacity: 1,
       is_client_bookable: false,
     };
 

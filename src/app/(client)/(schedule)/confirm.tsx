@@ -128,11 +128,9 @@ export default function ConfirmBookingScreen() {
     : `${entitlement?.usableClasses ?? 0} before booking`;
   const disabledReason = session.isBooked
     ? 'You already have this booking.'
-    : session.spotsRemaining <= 0
-      ? 'This session is full.'
-      : !hasCredit
-        ? `You need an active ${kind === 'group' ? 'group pass' : 'PT credit'} to book.`
-        : null;
+    : !hasCredit
+      ? `You need an active ${kind === 'group' ? 'group pass' : 'PT credit'} to book.`
+      : null;
 
   return (
     <ThemedView style={styles.container}>

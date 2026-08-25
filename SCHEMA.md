@@ -8,7 +8,8 @@ This file is the source of truth for the Supabase Postgres layout. Read it befor
 - `app_admins.user_id` is the owner/staff allowlist.
 - `clients.user_id` links one Auth identity to one member profile.
 - An authenticated user is resolved as an admin first, then as a linked client.
-- New member accounts can atomically claim one unlinked `clients` row when the confirmed Auth email exactly matches the client email.
+- New member accounts atomically claim one unlinked `clients` row when the confirmed Auth email matches. If none exists, the app creates a linked client profile automatically.
+- Self-created profiles start without memberships or credits; only the owner/admin can assign entitlements.
 - Authorization data is stored in tables, never user-editable Auth metadata.
 
 ## Table `clients`
@@ -24,7 +25,6 @@ This file is the source of truth for the Supabase Postgres layout. Read it befor
 | `email` | `text` | Nullable; used for initial account linking |
 | `emergency_contact_name` | `text` | Nullable |
 | `emergency_contact_phone` | `text` | Nullable |
-| `experience_level` | `text` | `beginner`, `intermediate`, `advanced`, or `professional` |
 | `created_at` | `timestamptz` | Creation time |
 | `updated_at` | `timestamptz` | Maintained by trigger |
 
@@ -59,7 +59,7 @@ Finite credits are consumed when a booking is created. A cancellation at or befo
 
 ## Tables `class_templates` and `classes`
 
-`class_templates` generates recurring group sessions. In addition to title/day/time fields, templates include `duration_minutes`, `capacity`, and `is_client_bookable`.
+`class_templates` generates recurring group sessions. In addition to title/day/time fields, templates include `duration_minutes` and `is_client_bookable`. Group classes have no attendance limit.
 
 `classes` stores concrete group classes and booked/admin-created PT sessions.
 
@@ -72,7 +72,6 @@ Finite credits are consumed when a booking is created. A cancellation at or befo
 | `scheduled_date` | `date` | Gym-local date |
 | `start_time` | `time` | Gym-local start time |
 | `duration_minutes` | `int4` | 15–480 minutes |
-| `capacity` | `int4` | 1–500 |
 | `is_client_bookable` | `boolean` | Public group-booking switch |
 | `coach_user_id` | `uuid` | Nullable coach Auth ID |
 
@@ -165,14 +164,16 @@ RLS is enabled on every public table.
 
 | Function | Purpose |
 |----------|---------|
-| `claim_client_profile()` | Returns the current link or claims the one unlinked client row matching the confirmed Auth email |
-| `get_bookable_schedule(p_start_at, p_end_at)` | Returns combined group classes and open PT slots with capacity and current-member booking state |
-| `book_my_group_class(p_class_id)` | Locks class/capacity and entitlement, deducts one finite group credit, then creates booking and roster rows |
+| `claim_client_profile()` | Returns the current link, claims one unlinked row matching the confirmed Auth email, or creates a linked profile when no match exists |
+| `get_bookable_schedule(p_start_at, p_end_at)` | Returns combined group classes and open PT slots with current-member booking state |
+| `book_my_group_class(p_class_id)` | Locks the class and entitlement, deducts one finite group credit, then creates booking and roster rows |
 | `book_my_pt_slot(p_availability_slot_id)` | Locks availability and entitlement, deducts one PT credit, creates the PT class/booking/roster, and closes the slot |
 | `cancel_my_booking(p_booking_id)` | Locks the caller-owned booking, enforces start/cutoff rules, refunds when eligible, and reopens PT availability |
 | `finalize_my_past_bookings()` | Marks the current client's ended, never-checked-in reservations as `no_show` before history is read |
 
 Client mutation RPCs are `SECURITY DEFINER` because clients cannot directly alter credit ledgers or admin-owned schedule rows. Each derives identity from `auth.uid()`, sets an empty search path, schema-qualifies every relation, and is executable only by `authenticated`.
+
+`claim_client_profile()` uses signup name metadata only to seed non-authoritative display fields. Role, ownership, memberships, and credits are always derived from database links and server-controlled tables.
 
 ## Admin and legacy RPC functions
 
@@ -183,4 +184,4 @@ Client mutation RPCs are `SECURITY DEFINER` because clients cannot directly alte
 | `create_client_and_group_check_in(p_class_id, p_full_name)` | Creates a walk-in, attaches First Class Free, and checks in |
 | `undo_check_in(p_class_id, p_client_id)` | Restores a reservation for bookings, or restores a finite credit for walk-ins |
 | `cancel_session(p_class_id)` | Admin cancellation that refunds held finite credits and cancels linked bookings |
-| `generate_classes_from_templates(p_start_date, p_end_date)` | Inserts missing template sessions including duration/capacity/bookability |
+| `generate_classes_from_templates(p_start_date, p_end_date)` | Inserts missing template sessions including duration and bookability |

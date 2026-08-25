@@ -19,7 +19,6 @@ export type BookableSession = {
   startsAt: string;
   endsAt: string;
   coachName: string;
-  spotsRemaining: number;
   isBooked: boolean;
 };
 
@@ -48,7 +47,6 @@ export type ClientProfile = {
   instagramHandle: string;
   emergencyContactName: string;
   emergencyContactPhone: string;
-  experienceLevel: string | null;
   clientPackages: ClientPackageRow[];
   groupSummary: ServiceSummary;
   ptSummary: ServiceSummary;
@@ -62,7 +60,6 @@ export type ClientProfileUpdate = {
   instagramHandle: string;
   emergencyContactName: string;
   emergencyContactPhone: string;
-  experienceLevel: string | null;
 };
 
 export type BookingMutationResult = {
@@ -125,7 +122,6 @@ export async function fetchBookableSchedule(date: string): Promise<BookableSessi
     startsAt: row.starts_at,
     endsAt: row.ends_at,
     coachName: row.coach_name,
-    spotsRemaining: row.spots_remaining,
     isBooked: row.is_booked,
   }));
 }
@@ -142,7 +138,6 @@ export async function fetchClientProfile(clientId: number): Promise<ClientProfil
       instagram_handle,
       emergency_contact_name,
       emergency_contact_phone,
-      experience_level,
       client_packages (
         id,
         client_id,
@@ -179,7 +174,6 @@ export async function fetchClientProfile(clientId: number): Promise<ClientProfil
     instagramHandle: data.instagram_handle ?? '',
     emergencyContactName: data.emergency_contact_name ?? '',
     emergencyContactPhone: data.emergency_contact_phone ?? '',
-    experienceLevel: data.experience_level ?? null,
     clientPackages,
     groupSummary: summarizePackagesByService(clientPackages, SERVICE_TYPES.GROUP),
     ptSummary: summarizePackagesByService(clientPackages, SERVICE_TYPES.PERSONAL_TRAINING),
@@ -197,7 +191,6 @@ export async function updateClientProfile(clientId: number, update: ClientProfil
       instagram_handle: update.instagramHandle.trim().replace(/^@+/, '') || null,
       emergency_contact_name: update.emergencyContactName.trim() || null,
       emergency_contact_phone: update.emergencyContactPhone.trim() || null,
-      experience_level: update.experienceLevel,
     })
     .eq('id', clientId);
 

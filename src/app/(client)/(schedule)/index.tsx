@@ -82,11 +82,6 @@ export default function ClientScheduleScreen() {
     const start = dayjs(session.startsAt);
     const end = dayjs(session.endsAt);
     const isPt = session.kind === 'personal_training';
-    const spotsLabel = isPt
-      ? 'Private session'
-      : session.spotsRemaining === 1
-        ? '1 spot left'
-        : `${session.spotsRemaining} spots left`;
 
     return (
       <Pressable
@@ -123,23 +118,12 @@ export default function ClientScheduleScreen() {
           <ThemedText selectable themeColor="textSecondary" style={styles.metaText}>
             {start.format('h:mm A')}–{end.format('h:mm A')} • {session.coachName}
           </ThemedText>
-          <View style={styles.statusRow}>
-            <ThemedText
-              selectable
-              style={[
-                styles.spotsText,
-                { color: session.spotsRemaining === 0 ? theme.warning : theme.success },
-              ]}
-            >
-              {spotsLabel}
-            </ThemedText>
-            {session.isBooked && (
-              <View style={[styles.bookedPill, { backgroundColor: theme.backgroundElement }]}>
-                <AppSymbol name="checkmark.circle.fill" size={13} tintColor={theme.success} />
-                <ThemedText style={styles.bookedText}>Booked</ThemedText>
-              </View>
-            )}
-          </View>
+          {session.isBooked && (
+            <View style={[styles.bookedPill, { backgroundColor: theme.backgroundElement }]}>
+              <AppSymbol name="checkmark.circle.fill" size={13} tintColor={theme.success} />
+              <ThemedText style={styles.bookedText}>Booked</ThemedText>
+            </View>
+          )}
         </View>
 
         <AppSymbol name="chevron.right" size={15} tintColor={theme.textSecondary} />
@@ -291,9 +275,7 @@ const styles = StyleSheet.create({
   typePill: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   typePillText: { fontSize: 10, lineHeight: 12, fontWeight: '900', textTransform: 'uppercase' },
   metaText: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  spotsText: { fontSize: 11, lineHeight: 14, fontWeight: '800' },
-  bookedPill: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2 },
+  bookedPill: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2 },
   bookedText: { fontSize: 10, lineHeight: 13, fontWeight: '900' },
   stateBox: { minHeight: 190, alignItems: 'center', justifyContent: 'center', gap: Spacing.two, padding: Spacing.four },
   emptyBox: { borderRadius: 14, borderCurve: 'continuous' },

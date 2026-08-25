@@ -1,6 +1,7 @@
 import { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
+import { MIN_PASSWORD_LENGTH, validateEmail, validateNewPassword } from '@/lib/auth-validation';
 import { queryClient } from '@/lib/query-client';
 import { supabase } from '../../utils/supabase';
 
@@ -14,7 +15,7 @@ type AuthContextType = {
   clientId: number | null;
   message: string | null;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  signUpWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (email: string, password: string, firstName: string, lastName: string) => Promise<void>;
   signOut: () => Promise<void>;
   clearAuthMessage: () => void;
 };
@@ -31,7 +32,7 @@ const AuthContext = createContext<AuthContextType>({
   clearAuthMessage: () => undefined,
 });
 
-const UNAUTHORIZED_MESSAGE = 'This account is not linked to a gym member profile. Ask the gym to add the same email address to your client record.';
+const UNAUTHORIZED_MESSAGE = 'We could not set up your member profile. Please contact the gym for help.';
 const AUTH_TIMEOUT_MS = 8000;
 
 function withTimeout<T>(promise: PromiseLike<T>, timeoutMs: number, message: string): Promise<T> {
@@ -68,7 +69,7 @@ function getFriendlySignUpError(message: string) {
   const normalized = message.toLowerCase();
 
   if (normalized.includes('password')) {
-    return 'Use a stronger password with at least 6 characters.';
+    return `Use a stronger password with at least ${MIN_PASSWORD_LENGTH} characters.`;
   }
 
   if (normalized.includes('already') || normalized.includes('registered')) {
@@ -84,6 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [role, setRole] = useState<AppRole | null>(null);
   const [clientId, setClientId] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const mountedRef = useRef(false);
   const accessCheckIdRef = useRef(0);
   const unauthorizedSignOutRef = useRef(false);
   const verifiedUserIdRef = useRef<string | null>(null);
@@ -95,6 +97,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const verifyAccess = useCallback(async (nextSession: Session) => {
+    if (!mountedRef.current) return;
+
     if (verifiedUserIdRef.current === nextSession.user.id) {
       setSession(nextSession);
       return;
@@ -117,7 +121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'Timed out while checking app access.'
       );
 
-      if (accessCheckIdRef.current !== checkId) return;
+      if (!mountedRef.current || accessCheckIdRef.current !== checkId) return;
 
       if (!adminResult.error && adminResult.data) {
         verifiedUserIdRef.current = nextSession.user.id;
@@ -133,7 +137,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'Timed out while linking the member profile.'
       );
 
-      if (accessCheckIdRef.current !== checkId) return;
+      if (!mountedRef.current || accessCheckIdRef.current !== checkId) return;
 
       const linkedClientId = typeof clientResult.data === 'number'
         ? clientResult.data
@@ -150,7 +154,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // The common failure path below keeps auth errors intentionally non-sensitive.
     }
 
-    if (accessCheckIdRef.current !== checkId) return;
+    if (!mountedRef.current || accessCheckIdRef.current !== checkId) return;
 
     unauthorizedSignOutRef.current = true;
     verifiedUserIdRef.current = null;
@@ -162,27 +166,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [clearProtectedState]);
 
   useEffect(() => {
-    withTimeout(
-      supabase.auth.getSession(),
-      AUTH_TIMEOUT_MS,
-      'Timed out while restoring your session.'
-    )
-      .then(({ data: { session: initialSession } }) => {
-        if (initialSession) {
-          verifyAccess(initialSession);
-        } else {
-          setSession(null);
-          setStatus('signedOut');
-        }
-      })
-      .catch(() => {
-        clearProtectedState();
-        setSession(null);
-        setStatus('signedOut');
-        setMessage('We could not restore your session. Please sign in again.');
-      });
+    mountedRef.current = true;
+    let active = true;
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!active) return;
+
       if (event === 'SIGNED_OUT' || !nextSession) {
         accessCheckIdRef.current += 1;
         verifiedUserIdRef.current = null;
@@ -199,23 +188,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      verifyAccess(nextSession);
+      void verifyAccess(nextSession);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      active = false;
+      mountedRef.current = false;
+      accessCheckIdRef.current += 1;
+      subscription.unsubscribe();
+    };
   }, [clearProtectedState, verifyAccess]);
 
   const signInWithEmail = async (email: string, password: string) => {
     const trimmedEmail = email.trim();
+    const emailError = validateEmail(trimmedEmail);
 
-    if (!trimmedEmail || !password) {
+    if (emailError || !password) {
       setStatus('signedOut');
-      setMessage('Enter your email and password.');
+      setMessage(emailError ?? 'Enter your password.');
       return;
     }
 
     setMessage(null);
     const { data, error } = await supabase.auth.signInWithPassword({ email: trimmedEmail, password });
+
+    if (!mountedRef.current) return;
 
     if (error) {
       clearProtectedState();
@@ -230,17 +227,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signUpWithEmail = async (email: string, password: string) => {
+  const signUpWithEmail = async (email: string, password: string, firstName: string, lastName: string) => {
     const trimmedEmail = email.trim();
+    const trimmedFirstName = firstName.trim();
+    const trimmedLastName = lastName.trim();
+    const emailError = validateEmail(trimmedEmail);
+    const passwordError = validateNewPassword(password);
 
-    if (!trimmedEmail || !password) {
+    if (!trimmedFirstName || !trimmedLastName) {
       setStatus('signedOut');
-      setMessage('Enter your email and password.');
+      setMessage('Enter your first and last name.');
+      return;
+    }
+
+    if (emailError || passwordError) {
+      setStatus('signedOut');
+      setMessage(emailError ?? passwordError);
       return;
     }
 
     setMessage(null);
-    const { data, error } = await supabase.auth.signUp({ email: trimmedEmail, password });
+    const { data, error } = await supabase.auth.signUp({
+      email: trimmedEmail,
+      password,
+      options: {
+        data: {
+          first_name: trimmedFirstName,
+          last_name: trimmedLastName,
+        },
+      },
+    });
+
+    if (!mountedRef.current) return;
 
     if (error) {
       setStatus('signedOut');
@@ -254,7 +272,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     setStatus('signedOut');
-    setMessage('Check your email to confirm the account, then sign in. Your account email must match your gym profile.');
+    setMessage('Check your email to confirm your account, then sign in.');
   };
 
   const signOut = async () => {

@@ -25,13 +25,6 @@ import {
 import { useAuth } from '@/providers/auth-provider';
 import { getClientPackageStatus } from '@/utils/gym-logic';
 
-const EXPERIENCE_LEVELS = [
-  { value: 'beginner', label: 'Beginner' },
-  { value: 'intermediate', label: 'Intermediate' },
-  { value: 'advanced', label: 'Advanced' },
-  { value: 'professional', label: 'Pro' },
-] as const;
-
 const EMPTY_FORM: ClientProfileUpdate = {
   firstName: '',
   lastName: '',
@@ -40,7 +33,6 @@ const EMPTY_FORM: ClientProfileUpdate = {
   instagramHandle: '',
   emergencyContactName: '',
   emergencyContactPhone: '',
-  experienceLevel: null,
 };
 
 export default function ClientProfileScreen() {
@@ -65,7 +57,6 @@ export default function ClientProfileScreen() {
       instagramHandle: profileQuery.data.instagramHandle,
       emergencyContactName: profileQuery.data.emergencyContactName,
       emergencyContactPhone: profileQuery.data.emergencyContactPhone,
-      experienceLevel: profileQuery.data.experienceLevel,
     };
   }, [profileQuery.data]);
   const form = { ...baseForm, ...draft };
@@ -81,7 +72,7 @@ export default function ClientProfileScreen() {
     mutationFn: () => updateClientProfile(clientId!, form),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: clientQueryKeys.profile(clientId) });
-      Alert.alert('Profile Saved', 'Your contact and training details are up to date.');
+      Alert.alert('Profile Saved', 'Your profile details are up to date.');
     },
     onError: (error) => Alert.alert('Profile Not Saved', error.message),
   });
@@ -220,32 +211,6 @@ export default function ClientProfileScreen() {
           {renderInput('Phone', 'emergencyContactPhone', { keyboardType: 'phone-pad', autoCapitalize: 'none', placeholder: '(555) 555-5555' })}
         </View>
 
-        <View style={styles.section}>
-          <ThemedText style={styles.sectionTitle}>Boxing Experience</ThemedText>
-          <View style={styles.experienceGrid}>
-            {EXPERIENCE_LEVELS.map((level) => {
-              const selected = form.experienceLevel === level.value;
-              return (
-                <Pressable
-                  key={level.value}
-                  onPress={() => setField('experienceLevel', level.value)}
-                  style={[
-                    styles.experienceButton,
-                    {
-                      backgroundColor: selected ? theme.primary : theme.backgroundElement,
-                      borderColor: selected ? theme.primary : theme.backgroundSelected,
-                    },
-                  ]}
-                >
-                  <ThemedText style={[styles.experienceText, { color: selected ? theme.onPrimary : theme.text }]}>
-                    {level.label}
-                  </ThemedText>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
         <Pressable
           onPress={handleSave}
           disabled={saveMutation.isPending}
@@ -290,9 +255,6 @@ const styles = StyleSheet.create({
   inputLabel: { fontSize: 12, lineHeight: 15, fontWeight: '800' },
   input: { minHeight: 48, borderWidth: 1, borderRadius: 11, borderCurve: 'continuous', paddingHorizontal: 13, fontSize: 15 },
   inputHelp: { fontSize: 11, lineHeight: 15, fontWeight: '600' },
-  experienceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  experienceButton: { minWidth: '47%', flexGrow: 1, minHeight: 42, borderWidth: 1, borderRadius: 10, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
-  experienceText: { fontSize: 13, lineHeight: 17, fontWeight: '900' },
   saveButton: { minHeight: 52, borderRadius: 13, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   saveText: { fontSize: 16, lineHeight: 20, fontWeight: '900' },
   signOutButton: { minHeight: 48, borderWidth: 1, borderRadius: 13, borderCurve: 'continuous', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.two },

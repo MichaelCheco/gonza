@@ -8,7 +8,7 @@ export default function ScheduleLayout() {
         headerBackButtonDisplayMode: 'minimal',
       }}
     >
-      <Stack.Screen name="index" options={{ title: 'Schedule', headerLargeTitle: true }} />
+      <Stack.Screen name="index" options={{ title: 'Schedule' }} />
       <Stack.Screen
         name="confirm"
         options={{
