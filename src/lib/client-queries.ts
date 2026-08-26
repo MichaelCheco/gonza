@@ -1,5 +1,3 @@
-import dayjs from 'dayjs';
-
 import {
   ClientPackageRow,
   SERVICE_TYPES,
@@ -7,6 +5,7 @@ import {
   sortClientPackages,
   summarizePackagesByService,
 } from '@/utils/gym-logic';
+import { getGymDateRangeIso } from '@/lib/date-time';
 import { supabase } from '../../utils/supabase';
 
 export type SessionKind = 'group' | 'personal_training';
@@ -84,7 +83,9 @@ export const clientQueryKeys = {
   all: ['client'] as const,
   profile: (clientId: number | null | undefined) => ['client', 'profile', clientId ?? 'none'] as const,
   schedules: ['client', 'schedule'] as const,
-  schedule: (date: string) => ['client', 'schedule', date] as const,
+  schedule: (startDate: string, endDateExclusive: string, timezone: string) => (
+    ['client', 'schedule', startDate, endDateExclusive, timezone] as const
+  ),
   bookings: (clientId: number | null | undefined) => ['client', 'bookings', clientId ?? 'none'] as const,
   settings: ['client', 'settings'] as const,
 };
@@ -104,12 +105,15 @@ export async function fetchClientGymSettings(): Promise<ClientGymSettings> {
   };
 }
 
-export async function fetchBookableSchedule(date: string): Promise<BookableSession[]> {
-  const startAt = dayjs(date).startOf('day');
-  const endAt = startAt.add(1, 'day');
+export async function fetchBookableSchedule(
+  startDate: string,
+  endDateExclusive: string,
+  timezone: string
+): Promise<BookableSession[]> {
+  const { startAt, endAt } = getGymDateRangeIso(startDate, endDateExclusive, timezone);
   const { data, error } = await supabase.rpc('get_bookable_schedule', {
-    p_start_at: startAt.toISOString(),
-    p_end_at: endAt.toISOString(),
+    p_start_at: startAt,
+    p_end_at: endAt,
   });
 
   if (error) throw error;

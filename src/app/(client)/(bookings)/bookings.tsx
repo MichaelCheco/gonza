@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,16 +11,23 @@ import {
 } from 'react-native';
 
 import { AppSymbol } from '@/components/app-symbol';
+import {
+  SessionServiceLabel,
+  SessionStatus,
+  SessionSummaryCard,
+} from '@/components/session-summary-card';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { Radius, Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
   cancelClientBooking,
   ClientBooking,
   clientQueryKeys,
   fetchClientBookings,
+  fetchClientGymSettings,
 } from '@/lib/client-queries';
+import { dayjs, DEFAULT_GYM_TIMEZONE, gymTime } from '@/lib/date-time';
 import { useAuth } from '@/providers/auth-provider';
 
 type BookingView = 'upcoming' | 'history';
@@ -45,6 +51,11 @@ export default function ClientBookingsScreen() {
     queryFn: () => fetchClientBookings(clientId!),
     enabled: !!clientId,
   });
+  const settingsQuery = useQuery({
+    queryKey: clientQueryKeys.settings,
+    queryFn: fetchClientGymSettings,
+  });
+  const timezone = settingsQuery.data?.timezone ?? DEFAULT_GYM_TIMEZONE;
 
   const { upcoming, history } = useMemo(() => {
     const now = dayjs();
@@ -83,7 +94,10 @@ export default function ClientBookingsScreen() {
           : 'This was a late cancellation, so the credit was not returned.'
       );
     },
-    onError: (error) => Alert.alert('Cancellation Failed', error.message),
+    onError: () => Alert.alert(
+      'Cancellation Failed',
+      'We couldn\'t cancel this booking. Refresh your bookings and try again.'
+    ),
   });
 
   const requestCancellation = (booking: ClientBooking) => {
@@ -107,106 +121,97 @@ export default function ClientBookingsScreen() {
   };
 
   const renderBooking = (booking: ClientBooking) => {
-    const start = dayjs(booking.startsAt);
-    const end = dayjs(booking.endsAt);
+    const start = gymTime(booking.startsAt, timezone);
+    const end = gymTime(booking.endsAt, timezone);
     const status = getHistoryStatus(booking);
-    const statusColor = status.tone === 'success'
-      ? theme.success
-      : status.tone === 'warning'
-        ? theme.warning
-        : theme.textSecondary;
     const isCancelling = cancellationMutation.isPending && cancellationMutation.variables === booking.id;
 
     return (
-      <View
+      <SessionSummaryCard
+        accessibilityLabel={[
+          booking.sessionTitle,
+          booking.serviceType === 'personal_training' ? '1-on-1 personal training' : 'group class',
+          start.format('dddd, MMMM D [at] h:mm A'),
+          status.label,
+        ].join(', ')}
+        groupAccessibility={false}
         key={booking.id}
-        style={[styles.bookingCard, { backgroundColor: theme.surface, borderColor: theme.backgroundSelected }]}
-      >
-        <View style={styles.dateColumn}>
-          <ThemedText style={styles.monthText}>{start.format('MMM')}</ThemedText>
-          <ThemedText selectable style={styles.dayText}>{start.format('D')}</ThemedText>
-          <ThemedText themeColor="textSecondary" style={styles.weekdayText}>{start.format('ddd')}</ThemedText>
-        </View>
-
-        <View style={styles.bookingMain}>
-          <View style={styles.bookingTitleRow}>
-            <ThemedText selectable numberOfLines={1} style={styles.bookingTitle}>{booking.sessionTitle}</ThemedText>
-            <View style={[
-              styles.servicePill,
-              { backgroundColor: booking.serviceType === 'personal_training' ? theme.primary : theme.backgroundElement },
-            ]}>
-              <ThemedText style={[
-                styles.servicePillText,
-                { color: booking.serviceType === 'personal_training' ? theme.onPrimary : theme.text },
-              ]}>
-                {booking.serviceType === 'personal_training' ? '1-on-1 PT' : 'Group'}
-              </ThemedText>
-            </View>
+        leading={(
+          <View style={styles.dateColumn}>
+            <ThemedText type="captionStrong" themeColor="textSecondary">{start.format('MMM')}</ThemedText>
+            <ThemedText selectable style={styles.dayText}>{start.format('D')}</ThemedText>
+            <ThemedText type="caption" themeColor="textSecondary">{start.format('ddd')}</ThemedText>
           </View>
+        )}
+      >
+        <SessionServiceLabel kind={booking.serviceType} />
+        <ThemedText selectable type="headline" numberOfLines={2}>{booking.sessionTitle}</ThemedText>
+        <ThemedText selectable type="caption" themeColor="textSecondary">
+          {start.format('h:mm A')}–{end.format('h:mm A')}{booking.coachName ? ` • ${booking.coachName}` : ''}
+        </ThemedText>
 
-          <ThemedText selectable themeColor="textSecondary" style={styles.bookingMeta}>
-            {start.format('h:mm A')}–{end.format('h:mm A')}{booking.coachName ? ` • ${booking.coachName}` : ''}
-          </ThemedText>
-
-          {view === 'upcoming' ? (
-            <View style={styles.upcomingFooter}>
-              <ThemedText selectable style={[styles.cutoffText, { color: theme.textSecondary }]}>
-                Refund cutoff: {dayjs(booking.cancellationCutoffAt).format('ddd h:mm A')}
+        {view === 'upcoming' ? (
+          <View style={styles.upcomingFooter}>
+              <ThemedText selectable type="caption" themeColor="textSecondary" style={styles.cutoffText}>
+                Refund cutoff: {gymTime(booking.cancellationCutoffAt, timezone).format('ddd h:mm A')}
               </ThemedText>
               {booking.status === 'booked' ? (
                 <Pressable
+                  accessibilityLabel={`Cancel ${booking.sessionTitle}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: cancellationMutation.isPending }}
                   onPress={() => requestCancellation(booking)}
                   disabled={cancellationMutation.isPending}
-                  style={[styles.cancelButton, { backgroundColor: theme.backgroundElement }]}
+                  style={({ pressed }) => [
+                    styles.cancelButton,
+                    { backgroundColor: theme.primarySoft, opacity: pressed ? 0.68 : 1 },
+                  ]}
                 >
                   {isCancelling ? (
                     <ActivityIndicator size="small" color={theme.primary} />
                   ) : (
-                    <ThemedText style={[styles.cancelButtonText, { color: theme.primary }]}>Cancel</ThemedText>
+                    <ThemedText type="captionStrong" style={{ color: theme.primary }}>Cancel</ThemedText>
                   )}
                 </Pressable>
               ) : (
-                <View style={[styles.statusPill, { backgroundColor: theme.backgroundElement }]}>
-                  <ThemedText style={[styles.statusText, { color: theme.success }]}>Checked in</ThemedText>
-                </View>
+                <SessionStatus label="Checked in" tone="success" />
               )}
-            </View>
-          ) : (
-            <View style={[styles.statusPill, { backgroundColor: theme.backgroundElement }]}>
-              <ThemedText selectable style={[styles.statusText, { color: statusColor }]}>{status.label}</ThemedText>
-            </View>
-          )}
-        </View>
-      </View>
+          </View>
+        ) : (
+          <SessionStatus label={status.label} tone={status.tone} />
+        )}
+      </SessionSummaryCard>
     );
   };
 
   const visibleBookings = view === 'upcoming' ? upcoming : history;
 
   return (
-    <ThemedView style={styles.container}>
+    <ThemedView type="screen" style={styles.container}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={(
           <RefreshControl
-            refreshing={bookingsQuery.isRefetching}
-            onRefresh={() => bookingsQuery.refetch()}
+            refreshing={bookingsQuery.isRefetching || settingsQuery.isRefetching}
+            onRefresh={() => void Promise.all([bookingsQuery.refetch(), settingsQuery.refetch()])}
             tintColor={theme.primary}
           />
         )}
         contentContainerStyle={styles.content}
       >
-        <View style={[styles.segmentedControl, { backgroundColor: theme.backgroundElement }]}>
+        <View accessibilityRole="tablist" style={[styles.segmentedControl, { backgroundColor: theme.backgroundElement }]}>
           {(['upcoming', 'history'] as BookingView[]).map((option) => {
             const selected = view === option;
             const count = option === 'upcoming' ? upcoming.length : history.length;
             return (
               <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
                 key={option}
                 onPress={() => setView(option)}
                 style={[
                   styles.segmentButton,
-                  { backgroundColor: selected ? theme.surface : 'transparent' },
+                  { backgroundColor: selected ? theme.surfaceElevated : 'transparent' },
                 ]}
               >
                 <ThemedText style={styles.segmentText}>
@@ -220,19 +225,28 @@ export default function ClientBookingsScreen() {
           })}
         </View>
 
-        {bookingsQuery.isLoading ? (
+        {bookingsQuery.isLoading || settingsQuery.isLoading ? (
           <View style={styles.stateBox}>
             <ActivityIndicator color={theme.primary} />
             <ThemedText themeColor="textSecondary">Loading bookings…</ThemedText>
           </View>
-        ) : bookingsQuery.error ? (
+        ) : bookingsQuery.error || settingsQuery.error ? (
           <View style={styles.stateBox}>
             <AppSymbol name="exclamationmark.triangle.fill" size={28} tintColor={theme.warning} />
             <ThemedText style={styles.stateTitle}>Bookings unavailable</ThemedText>
-            <ThemedText selectable themeColor="textSecondary" style={styles.stateText}>{bookingsQuery.error.message}</ThemedText>
+            <ThemedText selectable themeColor="textSecondary" style={styles.stateText}>
+              We couldn&apos;t load your bookings. Check your connection and try again.
+            </ThemedText>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void Promise.all([bookingsQuery.refetch(), settingsQuery.refetch()])}
+              style={[styles.retryButton, { backgroundColor: theme.primary }]}
+            >
+              <ThemedText type="headline" style={{ color: theme.onPrimary }}>Try Again</ThemedText>
+            </Pressable>
           </View>
         ) : visibleBookings.length === 0 ? (
-          <View style={[styles.stateBox, styles.emptyBox, { backgroundColor: theme.surface }]}>
+          <View style={[styles.stateBox, styles.emptyBox, { backgroundColor: theme.surfaceElevated, borderColor: theme.borderStrong }]}>
             <AppSymbol name={view === 'upcoming' ? 'calendar' : 'clock.arrow.circlepath'} size={30} tintColor={theme.textSecondary} />
             <ThemedText style={styles.stateTitle}>
               {view === 'upcoming' ? 'Nothing booked yet' : 'No session history'}
@@ -254,31 +268,20 @@ export default function ClientBookingsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.six, gap: Spacing.three },
-  segmentedControl: { flexDirection: 'row', padding: 4, borderRadius: 12, borderCurve: 'continuous' },
-  segmentButton: { flex: 1, minHeight: 40, borderRadius: 9, borderCurve: 'continuous', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.two },
-  segmentText: { fontSize: 13, lineHeight: 17, fontWeight: '900' },
-  countBadge: { minWidth: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
-  countText: { fontSize: 11, lineHeight: 14, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  segmentedControl: { flexDirection: 'row', padding: Spacing.one, borderRadius: Radius.medium, borderCurve: 'continuous' },
+  segmentButton: { flex: 1, minHeight: Spacing.touch, borderRadius: Radius.small, borderCurve: 'continuous', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.two },
+  segmentText: { ...Typography.captionStrong },
+  countBadge: { minWidth: 24, height: 24, borderRadius: Radius.full, alignItems: 'center', justifyContent: 'center', paddingHorizontal: Spacing.one },
+  countText: { ...Typography.captionStrong, ...Typography.tabular },
   bookingList: { gap: Spacing.two },
-  bookingCard: { borderWidth: 1, borderRadius: 14, borderCurve: 'continuous', padding: 12, flexDirection: 'row', gap: 12 },
-  dateColumn: { width: 44, alignItems: 'center', paddingTop: 1 },
-  monthText: { fontSize: 10, lineHeight: 12, fontWeight: '900', textTransform: 'uppercase' },
-  dayText: { fontSize: 23, lineHeight: 27, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  weekdayText: { fontSize: 10, lineHeight: 12, fontWeight: '800' },
-  bookingMain: { flex: 1, minWidth: 0, gap: 5 },
-  bookingTitleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  bookingTitle: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 20, fontWeight: '900' },
-  servicePill: { borderRadius: 999, paddingHorizontal: 7, paddingVertical: 3 },
-  servicePillText: { fontSize: 9, lineHeight: 11, fontWeight: '900', textTransform: 'uppercase' },
-  bookingMeta: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
-  upcomingFooter: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
-  cutoffText: { flex: 1, fontSize: 11, lineHeight: 14, fontWeight: '700' },
-  cancelButton: { minWidth: 66, minHeight: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
-  cancelButtonText: { fontSize: 12, lineHeight: 15, fontWeight: '900' },
-  statusPill: { alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 9, paddingVertical: 4 },
-  statusText: { fontSize: 10, lineHeight: 13, fontWeight: '900', textTransform: 'uppercase' },
+  dateColumn: { alignItems: 'center', gap: Spacing.half },
+  dayText: { ...Typography.title, ...Typography.tabular },
+  upcomingFooter: { minHeight: Spacing.touch, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  cutoffText: { flex: 1 },
+  cancelButton: { minWidth: 72, minHeight: Spacing.touch, borderRadius: Radius.medium, alignItems: 'center', justifyContent: 'center', paddingHorizontal: Spacing.compact },
   stateBox: { minHeight: 220, padding: Spacing.four, alignItems: 'center', justifyContent: 'center', gap: Spacing.two },
-  emptyBox: { borderRadius: 14, borderCurve: 'continuous' },
-  stateTitle: { fontSize: 17, lineHeight: 21, fontWeight: '900', textAlign: 'center' },
-  stateText: { maxWidth: 300, fontSize: 13, lineHeight: 18, fontWeight: '600', textAlign: 'center' },
+  emptyBox: { borderWidth: 1, borderRadius: Radius.large, borderCurve: 'continuous' },
+  stateTitle: { ...Typography.headline, textAlign: 'center' },
+  stateText: { ...Typography.subhead, maxWidth: 300, textAlign: 'center' },
+  retryButton: { minHeight: Spacing.touch, borderRadius: Radius.medium, paddingHorizontal: Spacing.four, alignItems: 'center', justifyContent: 'center' },
 });

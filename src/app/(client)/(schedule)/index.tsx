@@ -1,9 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
-import dayjs from 'dayjs';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Href, useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,38 +12,86 @@ import {
 } from 'react-native';
 
 import { AppSymbol } from '@/components/app-symbol';
+import {
+  SessionServiceLabel,
+  SessionStatus,
+  SessionSummaryCard,
+} from '@/components/session-summary-card';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { Radius, Shadows, Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
   BookableSession,
   clientQueryKeys,
   fetchBookableSchedule,
+  fetchClientGymSettings,
   fetchClientProfile,
 } from '@/lib/client-queries';
+import {
+  dayjs,
+  DEFAULT_GYM_TIMEZONE,
+  getDurationLabel,
+  getTimeZoneDisplayName,
+  gymTime,
+} from '@/lib/date-time';
 import { useAuth } from '@/providers/auth-provider';
 
-const getBalanceLabel = (hasUnlimited: boolean, usableClasses: number, emptyLabel: string) => {
+const getBalanceLabel = (hasUnlimited: boolean, usableClasses: number) => {
   if (hasUnlimited) return 'Unlimited';
   if (usableClasses === 1) return '1 credit';
-  if (usableClasses > 1) return `${usableClasses} credits`;
-  return emptyLabel;
+  return `${usableClasses} credits`;
 };
+
+const getRangeLabel = (start: dayjs.Dayjs, end: dayjs.Dayjs) => (
+  start.month() === end.month()
+    ? `${start.format('MMM D')}–${end.format('D')}`
+    : `${start.format('MMM D')}–${end.format('MMM D')}`
+);
 
 export default function ClientScheduleScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { clientId } = useAuth();
-  const [selectedDate, setSelectedDate] = useState(dayjs().format('YYYY-MM-DD'));
+  const [selectedDayIndex, setSelectedDayIndex] = useState(0);
   const [weekOffset, setWeekOffset] = useState(0);
-  const weekDays = useMemo(() => (
-    Array.from({ length: 7 }, (_, index) => dayjs().add(weekOffset * 7 + index, 'day'))
-  ), [weekOffset]);
+  const [navigatingWeek, setNavigatingWeek] = useState<-1 | 1 | null>(null);
+
+  const settingsQuery = useQuery({
+    queryKey: clientQueryKeys.settings,
+    queryFn: fetchClientGymSettings,
+  });
+  const timezone = settingsQuery.data?.timezone ?? DEFAULT_GYM_TIMEZONE;
+  const gymToday = useMemo(() => gymTime(dayjs(), timezone).startOf('day'), [timezone]);
+  const getWeekRange = useCallback((offset: number) => {
+    const start = gymToday.add(offset * 7, 'day');
+    return {
+      start,
+      startDate: start.format('YYYY-MM-DD'),
+      endDateExclusive: start.add(7, 'day').format('YYYY-MM-DD'),
+    };
+  }, [gymToday]);
+  const weekRange = getWeekRange(weekOffset);
+  const weekDays = useMemo(
+    () => Array.from({ length: 7 }, (_, index) => weekRange.start.add(index, 'day')),
+    [weekRange.start]
+  );
+  const selectedDay = weekDays[selectedDayIndex];
+  const selectedDate = selectedDay.format('YYYY-MM-DD');
 
   const scheduleQuery = useQuery({
-    queryKey: clientQueryKeys.schedule(selectedDate),
-    queryFn: () => fetchBookableSchedule(selectedDate),
+    queryKey: clientQueryKeys.schedule(
+      weekRange.startDate,
+      weekRange.endDateExclusive,
+      timezone
+    ),
+    queryFn: () => fetchBookableSchedule(
+      weekRange.startDate,
+      weekRange.endDateExclusive,
+      timezone
+    ),
+    enabled: settingsQuery.isSuccess,
   });
   const profileQuery = useQuery({
     queryKey: clientQueryKeys.profile(clientId),
@@ -51,13 +99,47 @@ export default function ClientScheduleScreen() {
     enabled: !!clientId,
   });
 
-  const sessions = scheduleQuery.data ?? [];
+  const sessionsByDate = useMemo(() => {
+    const grouped = new Map<string, BookableSession[]>();
+    for (const session of scheduleQuery.data ?? []) {
+      const dateKey = gymTime(session.startsAt, timezone).format('YYYY-MM-DD');
+      const sessions = grouped.get(dateKey) ?? [];
+      sessions.push(session);
+      grouped.set(dateKey, sessions);
+    }
+    return grouped;
+  }, [scheduleQuery.data, timezone]);
+  const sessions = sessionsByDate.get(selectedDate) ?? [];
   const profile = profileQuery.data;
-  const refreshing = scheduleQuery.isRefetching || profileQuery.isRefetching;
+  const groupHasCredit = !!profile
+    && (profile.groupSummary.hasUnlimited || profile.groupSummary.usableClasses > 0);
+  const ptHasCredit = !!profile
+    && (profile.ptSummary.hasUnlimited || profile.ptSummary.usableClasses > 0);
+  const refreshing = scheduleQuery.isRefetching
+    || profileQuery.isRefetching
+    || settingsQuery.isRefetching;
+
+  const prefetchWeek = useCallback((offset: number) => {
+    const range = getWeekRange(offset);
+    return queryClient.prefetchQuery({
+      queryKey: clientQueryKeys.schedule(range.startDate, range.endDateExclusive, timezone),
+      queryFn: () => fetchBookableSchedule(range.startDate, range.endDateExclusive, timezone),
+      staleTime: 30_000,
+    });
+  }, [getWeekRange, queryClient, timezone]);
+
+  useEffect(() => {
+    if (scheduleQuery.isSuccess) {
+      void prefetchWeek(weekOffset + 1);
+    }
+  }, [prefetchWeek, scheduleQuery.isSuccess, weekOffset]);
 
   const handleRefresh = () => {
-    scheduleQuery.refetch();
-    profileQuery.refetch();
+    void Promise.all([
+      scheduleQuery.refetch(),
+      profileQuery.refetch(),
+      settingsQuery.refetch(),
+    ]);
   };
 
   const openConfirmation = (session: BookableSession) => {
@@ -71,215 +153,425 @@ export default function ClientScheduleScreen() {
     } as unknown as Href);
   };
 
-  const changeWeek = (direction: -1 | 1) => {
+  const changeWeek = async (direction: -1 | 1) => {
     const nextOffset = Math.max(0, weekOffset + direction);
-    if (nextOffset === weekOffset) return;
+    if (nextOffset === weekOffset || navigatingWeek) return;
+
+    setNavigatingWeek(direction);
+    await prefetchWeek(nextOffset);
     setWeekOffset(nextOffset);
-    setSelectedDate(dayjs().add(nextOffset * 7, 'day').format('YYYY-MM-DD'));
+    setSelectedDayIndex(0);
+    setNavigatingWeek(null);
   };
 
-  const renderSession = (session: BookableSession) => {
-    const start = dayjs(session.startsAt);
-    const end = dayjs(session.endsAt);
-    const isPt = session.kind === 'personal_training';
+  const goToToday = () => {
+    setWeekOffset(0);
+    setSelectedDayIndex(0);
+  };
+
+  const renderSession = ({ item: session }: { item: BookableSession }) => {
+    const start = gymTime(session.startsAt, timezone);
+    const duration = getDurationLabel(session.startsAt, session.endsAt);
+    const serviceLabel = session.kind === 'personal_training'
+      ? '1-on-1 personal training'
+      : 'group class';
+    const hasCredit = session.kind === 'personal_training' ? ptHasCredit : groupHasCredit;
+    const statusLabel = session.isBooked ? 'Booked' : !hasCredit ? 'Pass required' : null;
+    const metadata = [duration, session.coachName].filter(Boolean).join(' · ');
+    const accessibilityLabel = [
+      session.title,
+      serviceLabel,
+      start.format('dddd, MMMM D [at] h:mm A'),
+      duration,
+      session.coachName,
+      statusLabel,
+      session.isBooked ? 'View booking' : 'Reserve',
+    ].filter(Boolean).join(', ');
 
     return (
-      <Pressable
-        key={`${session.kind}-${session.id}`}
-        onPress={() => openConfirmation(session)}
-        style={({ pressed }) => [
-          styles.sessionCard,
-          {
-            backgroundColor: theme.surface,
-            borderColor: isPt ? theme.primary : theme.backgroundSelected,
-            opacity: pressed ? 0.72 : 1,
-          },
-        ]}
-      >
-        <View style={styles.timeColumn}>
-          <ThemedText selectable style={styles.timeText}>{start.format('h:mm')}</ThemedText>
-          <ThemedText selectable themeColor="textSecondary" style={styles.meridiemText}>
-            {start.format('A')}
-          </ThemedText>
-        </View>
-
-        <View style={styles.sessionMain}>
-          <View style={styles.sessionTitleRow}>
-            <ThemedText selectable numberOfLines={1} style={styles.sessionTitle}>{session.title}</ThemedText>
-            <View style={[
-              styles.typePill,
-              { backgroundColor: isPt ? theme.primary : theme.backgroundElement },
-            ]}>
-              <ThemedText style={[styles.typePillText, { color: isPt ? theme.onPrimary : theme.text }]}>
-                {isPt ? '1-on-1 PT' : 'Group'}
-              </ThemedText>
-            </View>
+      <SessionSummaryCard
+        accessibilityHint={session.isBooked
+          ? 'Opens your booking details'
+          : !hasCredit
+            ? 'Opens session details and pass requirements'
+            : 'Opens booking confirmation'}
+        accessibilityLabel={accessibilityLabel}
+        leading={(
+          <View accessible={false} style={styles.timeColumn}>
+            <ThemedText style={styles.timeText}>{start.format('h:mm')}</ThemedText>
+            <ThemedText type="captionStrong" themeColor="textSecondary">
+              {start.format('A')}
+            </ThemedText>
           </View>
-          <ThemedText selectable themeColor="textSecondary" style={styles.metaText}>
-            {start.format('h:mm A')}–{end.format('h:mm A')} • {session.coachName}
-          </ThemedText>
-          {session.isBooked && (
-            <View style={[styles.bookedPill, { backgroundColor: theme.backgroundElement }]}>
-              <AppSymbol name="checkmark.circle.fill" size={13} tintColor={theme.success} />
-              <ThemedText style={styles.bookedText}>Booked</ThemedText>
-            </View>
-          )}
-        </View>
-
-        <AppSymbol name="chevron.right" size={15} tintColor={theme.textSecondary} />
-      </Pressable>
+        )}
+        onPress={() => openConfirmation(session)}
+        trailing={(
+          <View style={[
+            styles.reserveButton,
+            { backgroundColor: session.isBooked ? theme.backgroundElement : theme.primary },
+          ]}>
+            <ThemedText
+              type="captionStrong"
+              style={{ color: session.isBooked ? theme.text : theme.onPrimary }}
+            >
+              {session.isBooked ? 'View' : 'Reserve'}
+            </ThemedText>
+          </View>
+        )}
+      >
+        <SessionServiceLabel kind={session.kind} />
+        <ThemedText type="headline" numberOfLines={2}>{session.title}</ThemedText>
+        <ThemedText type="caption" themeColor="textSecondary" numberOfLines={2}>
+          {metadata}
+        </ThemedText>
+        {statusLabel ? (
+          <SessionStatus
+            label={statusLabel}
+            tone={session.isBooked ? 'success' : 'warning'}
+          />
+        ) : null}
+      </SessionSummaryCard>
     );
   };
 
-  return (
-    <ThemedView style={styles.container}>
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={theme.primary} />}
-        contentContainerStyle={styles.content}
-      >
-        <View style={styles.weekNavigator}>
-          <Pressable
-            onPress={() => changeWeek(-1)}
-            disabled={weekOffset === 0}
-            style={[styles.weekArrow, { backgroundColor: theme.backgroundElement, opacity: weekOffset === 0 ? 0.35 : 1 }]}
-          >
-            <AppSymbol name="chevron.left" size={16} tintColor={theme.text} />
-          </Pressable>
-          <ThemedText selectable style={styles.weekLabel}>
-            {weekOffset === 0
-              ? 'Next 7 days'
-              : `${weekDays[0].format('MMM D')}–${weekDays[6].format('MMM D')}`}
+  const renderEmptyState = () => {
+    if (settingsQuery.isLoading || scheduleQuery.isLoading) {
+      return (
+        <View style={styles.stateBox}>
+          <ActivityIndicator color={theme.primary} />
+          <ThemedText type="subhead" themeColor="textSecondary">Loading schedule…</ThemedText>
+        </View>
+      );
+    }
+
+    if (settingsQuery.error || scheduleQuery.error) {
+      return (
+        <View style={[styles.stateBox, { backgroundColor: theme.surfaceElevated, borderColor: theme.borderStrong }]}>
+          <AppSymbol name="exclamationmark.triangle.fill" size={26} tintColor={theme.warning} />
+          <ThemedText type="headline">Schedule unavailable</ThemedText>
+          <ThemedText selectable type="subhead" themeColor="textSecondary" style={styles.centeredText}>
+            We couldn&apos;t load the current schedule. Check your connection and try again.
           </ThemedText>
           <Pressable
-            onPress={() => changeWeek(1)}
-            style={[styles.weekArrow, { backgroundColor: theme.backgroundElement }]}
+            accessibilityRole="button"
+            onPress={handleRefresh}
+            style={({ pressed }) => [
+              styles.retryButton,
+              { backgroundColor: theme.primary, opacity: pressed ? 0.78 : 1 },
+            ]}
           >
-            <AppSymbol name="chevron.right" size={16} tintColor={theme.text} />
+            <ThemedText type="headline" style={{ color: theme.onPrimary }}>Try Again</ThemedText>
           </Pressable>
         </View>
+      );
+    }
 
-        <View style={styles.weekRow}>
-          {weekDays.map((date) => {
-            const dateKey = date.format('YYYY-MM-DD');
-            const selected = dateKey === selectedDate;
+    const weekHasSessions = (scheduleQuery.data?.length ?? 0) > 0;
+    return (
+      <View style={[styles.stateBox, { backgroundColor: theme.surfaceElevated, borderColor: theme.borderStrong }]}>
+        <AppSymbol name="calendar" size={30} tintColor={theme.textSecondary} />
+        <ThemedText type="headline">No sessions on this day</ThemedText>
+        <ThemedText type="subhead" themeColor="textSecondary" style={styles.centeredText}>
+          {weekHasSessions
+            ? 'Choose a day with a red availability dot.'
+            : 'There are no open sessions in this range. Try the next 7 days.'}
+        </ThemedText>
+      </View>
+    );
+  };
 
-            return (
-              <Pressable
-                key={dateKey}
-                onPress={() => setSelectedDate(dateKey)}
-                style={[
-                  styles.dayButton,
-                  { backgroundColor: selected ? theme.primary : theme.backgroundElement },
-                ]}
+  const rangeLabel = getRangeLabel(weekDays[0], weekDays[6]);
+  const selectedSessionCount = sessions.length;
+  const listHeader = (
+    <View style={styles.headerContent}>
+      <View style={styles.weekNavigator}>
+        <View style={styles.rangeText}>
+          <ThemedText type="headline" selectable>{rangeLabel}</ThemedText>
+          <ThemedText type="caption" themeColor="textSecondary">7-day schedule</ThemedText>
+        </View>
+        <View style={styles.weekActions}>
+          {weekOffset > 0 ? (
+            <Pressable
+              accessibilityLabel="Return to today"
+              accessibilityRole="button"
+              hitSlop={Spacing.one}
+              onPress={goToToday}
+              style={({ pressed }) => [styles.todayButton, { opacity: pressed ? 0.65 : 1 }]}
+            >
+              <ThemedText type="captionStrong" style={{ color: theme.primary }}>Today</ThemedText>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityLabel="Previous 7 days"
+            accessibilityRole="button"
+            accessibilityState={{ disabled: weekOffset === 0 || !!navigatingWeek }}
+            disabled={weekOffset === 0 || !!navigatingWeek}
+            hitSlop={Spacing.one}
+            onPress={() => void changeWeek(-1)}
+            style={({ pressed }) => [
+              styles.weekArrow,
+              {
+                backgroundColor: theme.surfaceElevated,
+                borderColor: theme.borderStrong,
+                opacity: weekOffset === 0 ? 0.38 : pressed ? 0.68 : 1,
+              },
+            ]}
+          >
+            {navigatingWeek === -1 ? (
+              <ActivityIndicator size="small" color={theme.primary} />
+            ) : (
+              <AppSymbol name="chevron.left" size={18} tintColor={theme.text} />
+            )}
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Next 7 days"
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !!navigatingWeek }}
+            disabled={!!navigatingWeek}
+            hitSlop={Spacing.one}
+            onPress={() => void changeWeek(1)}
+            style={({ pressed }) => [
+              styles.weekArrow,
+              {
+                backgroundColor: theme.surfaceElevated,
+                borderColor: theme.borderStrong,
+                opacity: pressed ? 0.68 : 1,
+              },
+            ]}
+          >
+            {navigatingWeek === 1 ? (
+              <ActivityIndicator size="small" color={theme.primary} />
+            ) : (
+              <AppSymbol name="chevron.right" size={18} tintColor={theme.text} />
+            )}
+          </Pressable>
+        </View>
+      </View>
+
+      <ScrollView
+        accessibilityRole="tablist"
+        contentContainerStyle={styles.weekRow}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+      >
+        {weekDays.map((date, index) => {
+          const dateKey = date.format('YYYY-MM-DD');
+          const selected = index === selectedDayIndex;
+          const isToday = dateKey === gymToday.format('YYYY-MM-DD');
+          const count = sessionsByDate.get(dateKey)?.length ?? 0;
+          const dayLabel = [
+            date.format('dddd, MMMM D'),
+            isToday ? 'today' : null,
+            count === 1 ? '1 session available' : `${count} sessions available`,
+          ].filter(Boolean).join(', ');
+
+          return (
+            <Pressable
+              accessibilityLabel={dayLabel}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              key={dateKey}
+              onPress={() => setSelectedDayIndex(index)}
+              style={({ pressed }) => [
+                styles.dayButton,
+                {
+                  backgroundColor: selected ? theme.primary : theme.surfaceElevated,
+                  borderColor: selected ? theme.primary : theme.borderStrong,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}
+            >
+              <ThemedText
+                type="captionStrong"
+                style={{ color: selected ? theme.onPrimary : theme.textSecondary }}
               >
-                <ThemedText style={[styles.dayName, { color: selected ? theme.onPrimary : theme.textSecondary }]}>
-                  {date.format('dd').slice(0, 1)}
-                </ThemedText>
-                <ThemedText
-                  style={[
-                    styles.dayNumber,
-                    { color: selected ? theme.onPrimary : theme.text },
-                  ]}
-                >
-                  {date.format('D')}
-                </ThemedText>
-              </Pressable>
-            );
-          })}
-        </View>
+                {date.format('ddd')}
+              </ThemedText>
+              <ThemedText
+                style={[styles.dayNumber, { color: selected ? theme.onPrimary : theme.text }]}
+              >
+                {date.format('D')}
+              </ThemedText>
+              <View
+                style={[
+                  styles.availabilityDot,
+                  {
+                    backgroundColor: count > 0
+                      ? selected ? theme.onPrimary : theme.primary
+                      : 'transparent',
+                  },
+                ]}
+              />
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
-        <View style={[styles.balanceCard, { backgroundColor: theme.surface, borderColor: theme.backgroundSelected }]}>
-          <View style={styles.balanceItem}>
-            <ThemedText themeColor="textSecondary" style={styles.balanceLabel}>Group pass</ThemedText>
-            <ThemedText selectable style={styles.balanceValue}>
-              {profile
-                ? getBalanceLabel(profile.groupSummary.hasUnlimited, profile.groupSummary.usableClasses, 'No credits')
-                : '—'}
-            </ThemedText>
+      <View style={[
+        styles.balanceCard,
+        {
+          backgroundColor: theme.surfaceElevated,
+          borderColor: profileQuery.error ? theme.warning : theme.borderStrong,
+          boxShadow: Shadows.card,
+        },
+      ]}>
+        {profileQuery.isLoading ? (
+          <View style={styles.inlineState}>
+            <ActivityIndicator size="small" color={theme.primary} />
+            <ThemedText type="caption" themeColor="textSecondary">Loading pass balance…</ThemedText>
           </View>
-          <View style={[styles.balanceDivider, { backgroundColor: theme.backgroundSelected }]} />
-          <View style={styles.balanceItem}>
-            <ThemedText themeColor="textSecondary" style={styles.balanceLabel}>1-on-1 PT</ThemedText>
-            <ThemedText selectable style={styles.balanceValue}>
-              {profile
-                ? getBalanceLabel(profile.ptSummary.hasUnlimited, profile.ptSummary.usableClasses, 'No credits')
-                : '—'}
-            </ThemedText>
-          </View>
-        </View>
-
-        <View style={styles.sectionHeader}>
-          <ThemedText style={styles.dateTitle}>{dayjs(selectedDate).format('dddd, MMMM D')}</ThemedText>
-          <ThemedText themeColor="textSecondary" style={styles.sectionHint}>Classes and PT availability</ThemedText>
-        </View>
-
-        {scheduleQuery.isLoading ? (
-          <View style={styles.stateBox}>
-            <ActivityIndicator color={theme.primary} />
-            <ThemedText themeColor="textSecondary">Loading schedule…</ThemedText>
-          </View>
-        ) : scheduleQuery.error ? (
-          <View style={styles.stateBox}>
-            <AppSymbol name="exclamationmark.triangle.fill" size={26} tintColor={theme.warning} />
-            <ThemedText style={styles.stateTitle}>Schedule unavailable</ThemedText>
-            <ThemedText selectable themeColor="textSecondary" style={styles.stateText}>
-              {scheduleQuery.error.message}
-            </ThemedText>
-            <Pressable style={[styles.retryButton, { backgroundColor: theme.primary }]} onPress={() => scheduleQuery.refetch()}>
-              <ThemedText style={{ color: theme.onPrimary, fontWeight: '800' }}>Try Again</ThemedText>
+        ) : profileQuery.error ? (
+          <View style={styles.balanceError}>
+            <View style={styles.balanceErrorText}>
+              <ThemedText type="captionStrong" style={{ color: theme.warning }}>Pass balance unavailable</ThemedText>
+              <ThemedText type="caption" themeColor="textSecondary">Schedule availability is still current.</ThemedText>
+            </View>
+            <Pressable
+              accessibilityLabel="Retry pass balance"
+              accessibilityRole="button"
+              hitSlop={Spacing.one}
+              onPress={() => void profileQuery.refetch()}
+              style={({ pressed }) => [styles.balanceRetry, { opacity: pressed ? 0.6 : 1 }]}
+            >
+              <ThemedText type="captionStrong" style={{ color: theme.primary }}>Retry</ThemedText>
             </Pressable>
           </View>
-        ) : sessions.length === 0 ? (
-          <View style={[styles.stateBox, styles.emptyBox, { backgroundColor: theme.surface }]}>
-            <AppSymbol name="calendar" size={30} tintColor={theme.textSecondary} />
-            <ThemedText style={styles.stateTitle}>No sessions available</ThemedText>
-            <ThemedText themeColor="textSecondary" style={styles.stateText}>
-              Check another day for group classes or personal training openings.
-            </ThemedText>
-          </View>
         ) : (
-          <View style={styles.sessionList}>{sessions.map(renderSession)}</View>
+          <>
+            <ThemedText type="eyebrow" themeColor="textSecondary">Available passes</ThemedText>
+            <View style={styles.balanceValues}>
+              <ThemedText selectable type="callout">
+                <ThemedText type="captionStrong">Group </ThemedText>
+                {profile ? getBalanceLabel(profile.groupSummary.hasUnlimited, profile.groupSummary.usableClasses) : '—'}
+              </ThemedText>
+              <View style={[styles.balanceDivider, { backgroundColor: theme.backgroundSelected }]} />
+              <ThemedText selectable type="callout">
+                <ThemedText type="captionStrong">PT </ThemedText>
+                {profile ? getBalanceLabel(profile.ptSummary.hasUnlimited, profile.ptSummary.usableClasses) : '—'}
+              </ThemedText>
+            </View>
+            {!groupHasCredit && !ptHasCredit ? (
+              <ThemedText type="caption" themeColor="textSecondary">
+                Contact the gym to add a pass before booking.
+              </ThemedText>
+            ) : null}
+          </>
         )}
-      </ScrollView>
+      </View>
+
+      <View style={styles.sectionHeader}>
+        <ThemedText selectable style={styles.dateTitle}>
+          {selectedDay.format('dddd, MMMM D')}
+        </ThemedText>
+        {!settingsQuery.isLoading && !scheduleQuery.isLoading && !scheduleQuery.error ? (
+          <ThemedText type="callout" themeColor="textSecondary">
+            {selectedSessionCount} {selectedSessionCount === 1 ? 'session' : 'sessions'} available
+          </ThemedText>
+        ) : null}
+        <ThemedText type="caption" themeColor="textSecondary">
+          Times shown in {getTimeZoneDisplayName(timezone)} ({timezone.replaceAll('_', ' ')})
+        </ThemedText>
+      </View>
+    </View>
+  );
+
+  return (
+    <ThemedView type="screen" style={styles.container}>
+      <FlatList
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic"
+        data={sessions}
+        ItemSeparatorComponent={() => <View style={styles.separator} />}
+        keyExtractor={(session) => `${session.kind}-${session.id}`}
+        ListEmptyComponent={renderEmptyState}
+        ListHeaderComponent={listHeader}
+        refreshControl={(
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={theme.primary}
+          />
+        )}
+        renderItem={renderSession}
+      />
     </ThemedView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.six, gap: Spacing.three },
-  weekNavigator: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: Spacing.two },
-  weekArrow: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-  weekLabel: { fontSize: 13, lineHeight: 17, fontWeight: '900' },
-  weekRow: { flexDirection: 'row', gap: 6 },
-  dayButton: { flex: 1, minHeight: 54, borderRadius: 12, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center', gap: 1 },
-  dayName: { fontSize: 11, lineHeight: 13, fontWeight: '800', textTransform: 'uppercase' },
-  dayNumber: { fontSize: 18, lineHeight: 21, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  balanceCard: { borderWidth: 1, borderRadius: 14, borderCurve: 'continuous', padding: 14, flexDirection: 'row', alignItems: 'center' },
-  balanceItem: { flex: 1, gap: 2 },
-  balanceDivider: { width: 1, height: 36, marginHorizontal: Spacing.three },
-  balanceLabel: { fontSize: 11, lineHeight: 14, fontWeight: '800', textTransform: 'uppercase' },
-  balanceValue: { fontSize: 17, lineHeight: 21, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  sectionHeader: { gap: 2, paddingTop: Spacing.one },
-  dateTitle: { fontSize: 20, lineHeight: 24, fontWeight: '900' },
-  sectionHint: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
-  sessionList: { gap: Spacing.two },
-  sessionCard: { minHeight: 96, borderWidth: 1, borderRadius: 14, borderCurve: 'continuous', padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  timeColumn: { width: 46, alignItems: 'center' },
-  timeText: { fontSize: 18, lineHeight: 21, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  meridiemText: { fontSize: 10, lineHeight: 12, fontWeight: '800' },
-  sessionMain: { flex: 1, minWidth: 0, gap: 4 },
-  sessionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  sessionTitle: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 20, fontWeight: '900' },
-  typePill: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
-  typePillText: { fontSize: 10, lineHeight: 12, fontWeight: '900', textTransform: 'uppercase' },
-  metaText: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
-  bookedPill: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2 },
-  bookedText: { fontSize: 10, lineHeight: 13, fontWeight: '900' },
-  stateBox: { minHeight: 190, alignItems: 'center', justifyContent: 'center', gap: Spacing.two, padding: Spacing.four },
-  emptyBox: { borderRadius: 14, borderCurve: 'continuous' },
-  stateTitle: { fontSize: 17, lineHeight: 21, fontWeight: '900', textAlign: 'center' },
-  stateText: { maxWidth: 300, fontSize: 13, lineHeight: 18, fontWeight: '600', textAlign: 'center' },
-  retryButton: { minHeight: 40, borderRadius: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
+  content: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.six },
+  headerContent: { gap: Spacing.three, paddingBottom: Spacing.three },
+  weekNavigator: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  rangeText: { flex: 1, gap: Spacing.half },
+  weekActions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one },
+  todayButton: { minHeight: Spacing.touch, justifyContent: 'center', paddingHorizontal: Spacing.two },
+  weekArrow: {
+    width: Spacing.touch,
+    height: Spacing.touch,
+    borderWidth: 1,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weekRow: { flexDirection: 'row', gap: Spacing.one },
+  dayButton: {
+    minWidth: 52,
+    minHeight: 72,
+    borderWidth: 1,
+    borderRadius: Radius.medium,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.half,
+    paddingVertical: Spacing.one,
+  },
+  dayNumber: { ...Typography.headline, ...Typography.tabular },
+  availabilityDot: { width: 6, height: 6, borderRadius: Radius.full },
+  balanceCard: {
+    minHeight: 84,
+    borderWidth: 1,
+    borderRadius: Radius.large,
+    borderCurve: 'continuous',
+    padding: Spacing.three,
+    gap: Spacing.one,
+    justifyContent: 'center',
+  },
+  balanceValues: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  balanceDivider: { width: 1, height: 18 },
+  inlineState: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  balanceError: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  balanceErrorText: { flex: 1, gap: Spacing.half },
+  balanceRetry: { minWidth: Spacing.touch, minHeight: Spacing.touch, alignItems: 'center', justifyContent: 'center' },
+  sectionHeader: { gap: Spacing.half, paddingTop: Spacing.one },
+  dateTitle: { ...Typography.title },
+  separator: { height: Spacing.two },
+  timeColumn: { alignItems: 'center', justifyContent: 'center' },
+  timeText: { ...Typography.headline, ...Typography.tabular },
+  reserveButton: {
+    minHeight: 36,
+    borderRadius: Radius.full,
+    paddingHorizontal: Spacing.compact,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stateBox: {
+    minHeight: 200,
+    borderWidth: 1,
+    borderRadius: Radius.large,
+    borderCurve: 'continuous',
+    padding: Spacing.four,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.two,
+  },
+  centeredText: { maxWidth: 320, textAlign: 'center' },
+  retryButton: {
+    minHeight: Spacing.touch,
+    borderRadius: Radius.medium,
+    borderCurve: 'continuous',
+    paddingHorizontal: Spacing.four,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

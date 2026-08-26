@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
 import { Href, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
@@ -13,7 +12,7 @@ import {
 import { AppSymbol } from '@/components/app-symbol';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { Radius, Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
   bookClientSession,
@@ -23,6 +22,7 @@ import {
   fetchClientProfile,
   SessionKind,
 } from '@/lib/client-queries';
+import { dayjs, DEFAULT_GYM_TIMEZONE, gymDate, gymTime } from '@/lib/date-time';
 import { useAuth } from '@/providers/auth-provider';
 
 export default function ConfirmBookingScreen() {
@@ -33,27 +33,35 @@ export default function ConfirmBookingScreen() {
   const params = useLocalSearchParams<{ kind?: string; id?: string; date?: string }>();
   const kind = params.kind === 'personal_training' ? 'personal_training' : 'group';
   const sessionId = typeof params.id === 'string' ? params.id : '';
-  const date = typeof params.date === 'string' ? params.date : dayjs().format('YYYY-MM-DD');
+
+  const settingsQuery = useQuery({
+    queryKey: clientQueryKeys.settings,
+    queryFn: fetchClientGymSettings,
+  });
+  const timezone = settingsQuery.data?.timezone ?? DEFAULT_GYM_TIMEZONE;
+  const date = typeof params.date === 'string'
+    ? params.date
+    : gymTime(dayjs(), timezone).format('YYYY-MM-DD');
+  const endDateExclusive = gymDate(date, timezone).add(1, 'day').format('YYYY-MM-DD');
 
   const scheduleQuery = useQuery({
-    queryKey: clientQueryKeys.schedule(date),
-    queryFn: () => fetchBookableSchedule(date),
+    queryKey: clientQueryKeys.schedule(date, endDateExclusive, timezone),
+    queryFn: () => fetchBookableSchedule(date, endDateExclusive, timezone),
+    enabled: settingsQuery.isSuccess,
   });
   const profileQuery = useQuery({
     queryKey: clientQueryKeys.profile(clientId),
     queryFn: () => fetchClientProfile(clientId!),
     enabled: !!clientId,
   });
-  const settingsQuery = useQuery({
-    queryKey: clientQueryKeys.settings,
-    queryFn: fetchClientGymSettings,
-  });
   const session = scheduleQuery.data?.find((item) => item.kind === kind && item.id === sessionId);
   const profile = profileQuery.data;
   const entitlement = kind === 'group' ? profile?.groupSummary : profile?.ptSummary;
   const hasCredit = !!entitlement && (entitlement.hasUnlimited || entitlement.usableClasses > 0);
   const cancellationHours = settingsQuery.data?.cancellationWindowHours ?? 24;
-  const cutoff = session ? dayjs(session.startsAt).subtract(cancellationHours, 'hour') : null;
+  const cutoff = session
+    ? gymTime(session.startsAt, timezone).subtract(cancellationHours, 'hour')
+    : null;
   const afterCutoff = cutoff ? dayjs().isAfter(cutoff) : false;
 
   const bookingMutation = useMutation({
@@ -68,8 +76,8 @@ export default function ConfirmBookingScreen() {
       ]);
       router.replace('/bookings' as Href);
     },
-    onError: (error) => {
-      Alert.alert('Booking Not Completed', error.message);
+    onError: () => {
+      Alert.alert('Booking Not Completed', 'The session may have changed. Refresh the schedule and try again.');
       scheduleQuery.refetch();
       profileQuery.refetch();
     },
@@ -97,23 +105,48 @@ export default function ConfirmBookingScreen() {
 
   if (loading) {
     return (
-      <ThemedView style={styles.centered}>
+      <ThemedView type="screen" style={styles.centered}>
         <ActivityIndicator color={theme.primary} />
         <ThemedText themeColor="textSecondary">Checking availability…</ThemedText>
       </ThemedView>
     );
   }
 
+  if (scheduleQuery.error || profileQuery.error || settingsQuery.error) {
+    return (
+      <ThemedView type="screen" style={styles.container}>
+        <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.missingContent}>
+          <AppSymbol name="exclamationmark.triangle.fill" size={32} tintColor={theme.warning} />
+          <ThemedText style={styles.missingTitle}>Booking details unavailable</ThemedText>
+          <ThemedText themeColor="textSecondary" style={styles.missingText}>
+            We couldn&apos;t confirm the latest availability or pass balance. Check your connection and try again.
+          </ThemedText>
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.primaryButton, { backgroundColor: theme.primary }]}
+            onPress={() => void Promise.all([
+              scheduleQuery.refetch(),
+              profileQuery.refetch(),
+              settingsQuery.refetch(),
+            ])}
+          >
+            <ThemedText style={[styles.primaryButtonText, { color: theme.onPrimary }]}>Try Again</ThemedText>
+          </Pressable>
+        </ScrollView>
+      </ThemedView>
+    );
+  }
+
   if (!session) {
     return (
-      <ThemedView style={styles.container}>
+      <ThemedView type="screen" style={styles.container}>
         <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.missingContent}>
           <AppSymbol name="exclamationmark.triangle.fill" size={32} tintColor={theme.warning} />
           <ThemedText style={styles.missingTitle}>Session no longer available</ThemedText>
           <ThemedText themeColor="textSecondary" style={styles.missingText}>
             Another member may have booked this slot, or the schedule changed. Return to the schedule for current options.
           </ThemedText>
-          <Pressable style={[styles.primaryButton, { backgroundColor: theme.primary }]} onPress={() => router.back()}>
+          <Pressable accessibilityRole="button" style={[styles.primaryButton, { backgroundColor: theme.primary }]} onPress={() => router.back()}>
             <ThemedText style={[styles.primaryButtonText, { color: theme.onPrimary }]}>Back to Schedule</ThemedText>
           </Pressable>
         </ScrollView>
@@ -121,8 +154,8 @@ export default function ConfirmBookingScreen() {
     );
   }
 
-  const start = dayjs(session.startsAt);
-  const end = dayjs(session.endsAt);
+  const start = gymTime(session.startsAt, timezone);
+  const end = gymTime(session.endsAt, timezone);
   const remainingLabel = entitlement?.hasUnlimited
     ? 'Unlimited membership'
     : `${entitlement?.usableClasses ?? 0} before booking`;
@@ -133,9 +166,9 @@ export default function ConfirmBookingScreen() {
       : null;
 
   return (
-    <ThemedView style={styles.container}>
+    <ThemedView type="screen" style={styles.container}>
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content}>
-        <View style={[styles.heroCard, { backgroundColor: theme.surface, borderColor: theme.backgroundSelected }]}>
+        <View style={[styles.heroCard, { backgroundColor: theme.surfaceElevated, borderColor: theme.borderStrong }]}>
           <View style={[styles.iconCircle, { backgroundColor: kind === 'personal_training' ? theme.primary : theme.backgroundElement }]}>
             <AppSymbol
               name={kind === 'personal_training' ? 'person.3.fill' : 'calendar'}
@@ -156,7 +189,7 @@ export default function ConfirmBookingScreen() {
 
         <View style={styles.detailSection}>
           <ThemedText style={styles.sectionTitle}>Booking Summary</ThemedText>
-          <View style={[styles.detailCard, { backgroundColor: theme.surface }]}>
+          <View style={[styles.detailCard, { backgroundColor: theme.surfaceElevated, borderColor: theme.borderStrong }]}>
             <View style={styles.detailRow}>
               <ThemedText themeColor="textSecondary" style={styles.detailLabel}>Session type</ThemedText>
               <ThemedText selectable style={styles.detailValue}>{kind === 'group' ? 'Group class' : '1-on-1 PT'}</ThemedText>
@@ -182,7 +215,7 @@ export default function ConfirmBookingScreen() {
           <ThemedText style={styles.sectionTitle}>Cancellation Policy</ThemedText>
           <View style={[
             styles.policyCard,
-            { backgroundColor: afterCutoff ? theme.backgroundElement : theme.surface, borderColor: afterCutoff ? theme.warning : theme.backgroundSelected },
+            { backgroundColor: afterCutoff ? theme.warningSoft : theme.surfaceElevated, borderColor: afterCutoff ? theme.warning : theme.borderStrong },
           ]}>
             <AppSymbol
               name={afterCutoff ? 'exclamationmark.triangle.fill' : 'clock.arrow.circlepath'}
@@ -203,12 +236,14 @@ export default function ConfirmBookingScreen() {
         </View>
 
         {disabledReason && (
-          <View style={[styles.notice, { backgroundColor: theme.backgroundElement }]}>
+          <View style={[styles.notice, { backgroundColor: theme.warningSoft }]}>
             <ThemedText selectable style={[styles.noticeText, { color: theme.warning }]}>{disabledReason}</ThemedText>
           </View>
         )}
 
         <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !!disabledReason || bookingMutation.isPending }}
           onPress={confirmBooking}
           disabled={!!disabledReason || bookingMutation.isPending}
           style={[
@@ -236,27 +271,27 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: Spacing.two },
   content: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.six, gap: Spacing.four },
-  heroCard: { borderWidth: 1, borderRadius: 16, borderCurve: 'continuous', padding: Spacing.three, flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  heroCard: { borderWidth: 1, borderRadius: Radius.large, borderCurve: 'continuous', padding: Spacing.three, flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   iconCircle: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
   heroText: { flex: 1, minWidth: 0, gap: 2 },
-  sessionTitle: { fontSize: 20, lineHeight: 24, fontWeight: '900' },
-  sessionMeta: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  sessionTitle: { ...Typography.title },
+  sessionMeta: { ...Typography.subhead },
   detailSection: { gap: Spacing.two },
-  sectionTitle: { fontSize: 15, lineHeight: 19, fontWeight: '900', textTransform: 'uppercase' },
-  detailCard: { borderRadius: 14, borderCurve: 'continuous', paddingHorizontal: 14 },
+  sectionTitle: { ...Typography.eyebrow, textTransform: 'uppercase' },
+  detailCard: { borderWidth: 1, borderRadius: Radius.large, borderCurve: 'continuous', paddingHorizontal: Spacing.three },
   detailRow: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.three },
   detailLabel: { fontSize: 13, lineHeight: 17, fontWeight: '600' },
   detailValue: { flex: 1, textAlign: 'right', fontSize: 14, lineHeight: 18, fontWeight: '800' },
   rowDivider: { height: StyleSheet.hairlineWidth },
-  policyCard: { borderWidth: 1, borderRadius: 14, borderCurve: 'continuous', padding: 14, flexDirection: 'row', gap: 12 },
+  policyCard: { borderWidth: 1, borderRadius: Radius.large, borderCurve: 'continuous', padding: Spacing.three, flexDirection: 'row', gap: Spacing.compact },
   policyText: { flex: 1, gap: 3 },
   policyTitle: { fontSize: 14, lineHeight: 18, fontWeight: '900' },
   policyBody: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
   notice: { borderRadius: 12, padding: 12 },
   noticeText: { fontSize: 13, lineHeight: 18, fontWeight: '800', textAlign: 'center' },
   primaryButton: { minHeight: 52, borderRadius: 13, borderCurve: 'continuous', paddingHorizontal: Spacing.four, alignItems: 'center', justifyContent: 'center' },
-  primaryButtonText: { fontSize: 16, lineHeight: 20, fontWeight: '900' },
+  primaryButtonText: { ...Typography.headline },
   missingContent: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.four, gap: Spacing.three },
-  missingTitle: { fontSize: 20, lineHeight: 24, fontWeight: '900', textAlign: 'center' },
-  missingText: { maxWidth: 340, fontSize: 14, lineHeight: 20, fontWeight: '600', textAlign: 'center' },
+  missingTitle: { ...Typography.title, textAlign: 'center' },
+  missingText: { ...Typography.subhead, maxWidth: 340, textAlign: 'center' },
 });
