@@ -32,7 +32,6 @@ import {
   dayjs,
   DEFAULT_GYM_TIMEZONE,
   getDurationLabel,
-  getTimeZoneDisplayName,
   gymTime,
 } from '@/lib/date-time';
 import { useAuth } from '@/providers/auth-provider';
@@ -281,7 +280,6 @@ export default function ClientScheduleScreen() {
   };
 
   const rangeLabel = getRangeLabel(weekDays[0], weekDays[6]);
-  const selectedSessionCount = sessions.length;
   const listHeader = (
     <View style={styles.headerContent}>
       <View style={styles.weekNavigator}>
@@ -458,20 +456,6 @@ export default function ClientScheduleScreen() {
           </>
         )}
       </View>
-
-      <View style={styles.sectionHeader}>
-        <ThemedText selectable style={styles.dateTitle}>
-          {selectedDay.format('dddd, MMMM D')}
-        </ThemedText>
-        {!settingsQuery.isLoading && !scheduleQuery.isLoading && !scheduleQuery.error ? (
-          <ThemedText type="callout" themeColor="textSecondary">
-            {selectedSessionCount} {selectedSessionCount === 1 ? 'session' : 'sessions'} available
-          </ThemedText>
-        ) : null}
-        <ThemedText type="caption" themeColor="textSecondary">
-          Times shown in {getTimeZoneDisplayName(timezone)} ({timezone.replaceAll('_', ' ')})
-        </ThemedText>
-      </View>
     </View>
   );
 
@@ -543,8 +527,6 @@ const styles = StyleSheet.create({
   balanceError: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   balanceErrorText: { flex: 1, gap: Spacing.half },
   balanceRetry: { minWidth: Spacing.touch, minHeight: Spacing.touch, alignItems: 'center', justifyContent: 'center' },
-  sectionHeader: { gap: Spacing.half, paddingTop: Spacing.one },
-  dateTitle: { ...Typography.title },
   separator: { height: Spacing.two },
   timeColumn: { alignItems: 'center', justifyContent: 'center' },
   timeText: { ...Typography.headline, ...Typography.tabular },

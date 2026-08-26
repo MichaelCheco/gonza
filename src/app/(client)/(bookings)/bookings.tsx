@@ -125,6 +125,8 @@ export default function ClientBookingsScreen() {
     const end = gymTime(booking.endsAt, timezone);
     const status = getHistoryStatus(booking);
     const isCancelling = cancellationMutation.isPending && cancellationMutation.variables === booking.id;
+    const hasRedundantGroupLabel = booking.serviceType === 'group'
+      && booking.sessionTitle.trim().toLocaleLowerCase() === 'group class';
 
     return (
       <SessionSummaryCard
@@ -135,6 +137,7 @@ export default function ClientBookingsScreen() {
           status.label,
         ].join(', ')}
         groupAccessibility={false}
+        compact
         key={booking.id}
         leading={(
           <View style={styles.dateColumn}>
@@ -144,7 +147,7 @@ export default function ClientBookingsScreen() {
           </View>
         )}
       >
-        <SessionServiceLabel kind={booking.serviceType} />
+        {!hasRedundantGroupLabel ? <SessionServiceLabel kind={booking.serviceType} /> : null}
         <ThemedText selectable type="headline" numberOfLines={2}>{booking.sessionTitle}</ThemedText>
         <ThemedText selectable type="caption" themeColor="textSecondary">
           {start.format('h:mm A')}–{end.format('h:mm A')}{booking.coachName ? ` • ${booking.coachName}` : ''}
@@ -162,6 +165,7 @@ export default function ClientBookingsScreen() {
                   accessibilityState={{ disabled: cancellationMutation.isPending }}
                   onPress={() => requestCancellation(booking)}
                   disabled={cancellationMutation.isPending}
+                  hitSlop={Spacing.two}
                   style={({ pressed }) => [
                     styles.cancelButton,
                     { backgroundColor: theme.primarySoft, opacity: pressed ? 0.68 : 1 },
@@ -170,7 +174,12 @@ export default function ClientBookingsScreen() {
                   {isCancelling ? (
                     <ActivityIndicator size="small" color={theme.primary} />
                   ) : (
-                    <ThemedText type="captionStrong" style={{ color: theme.primary }}>Cancel</ThemedText>
+                    <ThemedText
+                      type="captionStrong"
+                      style={[styles.cancelButtonText, { color: theme.primary }]}
+                    >
+                      Cancel
+                    </ThemedText>
                   )}
                 </Pressable>
               ) : (
@@ -276,9 +285,10 @@ const styles = StyleSheet.create({
   bookingList: { gap: Spacing.two },
   dateColumn: { alignItems: 'center', gap: Spacing.half },
   dayText: { ...Typography.title, ...Typography.tabular },
-  upcomingFooter: { minHeight: Spacing.touch, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  upcomingFooter: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   cutoffText: { flex: 1 },
-  cancelButton: { minWidth: 72, minHeight: Spacing.touch, borderRadius: Radius.medium, alignItems: 'center', justifyContent: 'center', paddingHorizontal: Spacing.compact },
+  cancelButton: { alignSelf: 'center', minWidth: 68, height: 36, borderRadius: Radius.medium, alignItems: 'center', justifyContent: 'center', paddingHorizontal: Spacing.compact },
+  cancelButtonText: { textAlign: 'center', textAlignVertical: 'center', includeFontPadding: false },
   stateBox: { minHeight: 220, padding: Spacing.four, alignItems: 'center', justifyContent: 'center', gap: Spacing.two },
   emptyBox: { borderWidth: 1, borderRadius: Radius.large, borderCurve: 'continuous' },
   stateTitle: { ...Typography.headline, textAlign: 'center' },

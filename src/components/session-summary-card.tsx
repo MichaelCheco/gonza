@@ -16,6 +16,7 @@ type SessionSummaryCardProps = {
   accessibilityHint?: string;
   accessibilityLabel: string;
   children: ReactNode;
+  compact?: boolean;
   disabled?: boolean;
   groupAccessibility?: boolean;
   leading: ReactNode;
@@ -28,6 +29,7 @@ export function SessionSummaryCard({
   accessibilityHint,
   accessibilityLabel,
   children,
+  compact = false,
   disabled = false,
   groupAccessibility = true,
   leading,
@@ -38,6 +40,7 @@ export function SessionSummaryCard({
   const theme = useTheme();
   const cardStyle = [
     styles.card,
+    compact && styles.compactCard,
     {
       backgroundColor: theme.surfaceElevated,
       borderColor: theme.borderStrong,
@@ -47,8 +50,8 @@ export function SessionSummaryCard({
   ];
   const content = (
     <>
-      <View style={styles.leading}>{leading}</View>
-      <View style={styles.content}>{children}</View>
+      <View style={[styles.leading, compact && styles.compactLeading]}>{leading}</View>
+      <View style={[styles.content, compact && styles.compactContent]}>{children}</View>
       {trailing ? (
         <View accessible={false} importantForAccessibility="no-hide-descendants" style={styles.trailing}>
           {trailing}
@@ -132,6 +135,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.compact,
   },
+  compactCard: {
+    minHeight: 0,
+    paddingHorizontal: Spacing.compact,
+    paddingVertical: Spacing.two,
+    gap: Spacing.two,
+  },
   pressed: {
     opacity: 0.78,
     transform: [{ scale: 0.985 }],
@@ -141,10 +150,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  compactLeading: {
+    width: Spacing.touch,
+  },
   content: {
     flex: 1,
     minWidth: 0,
     gap: Spacing.one,
+  },
+  compactContent: {
+    gap: Spacing.half,
   },
   trailing: {
     minWidth: Spacing.four,
