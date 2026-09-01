@@ -15,20 +15,24 @@ import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
+  AdminPTRequest,
   ClientOption,
   fetchClassesByDate,
   fetchCoachAvailabilityByDate,
   fetchClients,
+  fetchPendingPTRequests,
   fetchRoster,
   gymQueryKeys,
+  PTRequestDecision,
   publishCoachAvailability,
   removeCoachAvailability,
+  respondToPTRequest,
   RosterItem,
   SessionType,
   toClientOption,
 } from '@/lib/gym-queries';
 import { useAuth } from '@/providers/auth-provider';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/utils/supabase';
 
 dayjs.extend(customParseFormat);
@@ -61,7 +65,15 @@ type ScheduledSessionItem = SessionType & {
   sortTime: number;
 };
 
-type ScheduleItem = AvailableSlotItem | ScheduledSessionItem;
+type RequestedSlotItem = {
+  kind: 'requested';
+  id: string;
+  time: string;
+  sortTime: number;
+  request: AdminPTRequest;
+};
+
+type ScheduleItem = AvailableSlotItem | RequestedSlotItem | ScheduledSessionItem;
 
 const AVAILABLE_SLOT_START_HOUR = 6;
 const AVAILABLE_SLOT_END_HOUR = 21;
@@ -149,6 +161,14 @@ export default function HomeScreen() {
     queryFn: () => fetchCoachAvailabilityByDate(selectedDate),
   });
   const {
+    data: pendingPTRequests = [],
+    error: pendingPTRequestsError,
+    refetch: refetchPendingPTRequests,
+  } = useQuery({
+    queryKey: gymQueryKeys.ptRequests,
+    queryFn: fetchPendingPTRequests,
+  });
+  const {
     data: rosterData = [],
     error: rosterError,
     isFetching: rosterLoading,
@@ -176,6 +196,7 @@ export default function HomeScreen() {
       classId ? queryClient.invalidateQueries({ queryKey: gymQueryKeys.roster(classId) }) : Promise.resolve(),
       queryClient.invalidateQueries({ queryKey: gymQueryKeys.clients }),
       queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate) }),
+      queryClient.invalidateQueries({ queryKey: gymQueryKeys.ptRequests }),
     ]);
   }, [queryClient, selectedDate]);
 
@@ -192,6 +213,10 @@ export default function HomeScreen() {
   }, [coachAvailabilityError]);
 
   useEffect(() => {
+    if (pendingPTRequestsError) Alert.alert('Error fetching PT requests', pendingPTRequestsError.message);
+  }, [pendingPTRequestsError]);
+
+  useEffect(() => {
     if (rosterError) Alert.alert('Error fetching roster', rosterError.message);
   }, [rosterError]);
 
@@ -200,9 +225,34 @@ export default function HomeScreen() {
       refetchClients();
       refetchClasses();
       refetchCoachAvailability();
+      refetchPendingPTRequests();
       if (selectedGroupClassId) refetchRoster();
-    }, [refetchClasses, refetchClients, refetchCoachAvailability, refetchRoster, selectedGroupClassId])
+    }, [refetchClasses, refetchClients, refetchCoachAvailability, refetchPendingPTRequests, refetchRoster, selectedGroupClassId])
   );
+
+  const ptRequestResponseMutation = useMutation({
+    mutationFn: ({ requestId, decision }: { requestId: string; decision: PTRequestDecision }) => (
+      respondToPTRequest(requestId, decision)
+    ),
+    onSuccess: async (result) => {
+      await refreshScheduleState();
+      const expired = result.status === 'expired';
+      Alert.alert(
+        result.status === 'accepted'
+          ? 'Request Accepted'
+          : expired ? 'Request Expired' : 'Request Declined',
+        result.status === 'accepted'
+          ? 'The PT session is now on the schedule.'
+          : expired
+            ? 'The session time passed, so the request expired and its reserved credit was returned.'
+            : 'The slot was reopened and the reserved credit was returned.'
+      );
+    },
+    onError: (error) => Alert.alert(
+      'Request Not Updated',
+      error instanceof Error ? error.message : 'Refresh the schedule and try again.'
+    ),
+  });
 
   // --- Add Walk-in to Roster ---
   const handleAddWalkIn = async (client: ClientOption) => {
@@ -304,9 +354,19 @@ export default function HomeScreen() {
         sortTime: sessionDateTime.valueOf(),
       };
     });
-    const occupiedSlotTimes = new Set(
-      scheduledItems.map((session) => dayjs(session.sortTime).format('HH:mm'))
-    );
+    const requestedItems = pendingPTRequests
+      .filter((request) => dayjs(request.startsAt).format('YYYY-MM-DD') === selectedDate)
+      .map((request): RequestedSlotItem => ({
+        kind: 'requested',
+        id: `request-${request.id}`,
+        time: dayjs(request.startsAt).format('h:mm A'),
+        sortTime: dayjs(request.startsAt).valueOf(),
+        request,
+      }));
+    const occupiedSlotTimes = new Set([
+      ...scheduledItems.map((session) => dayjs(session.sortTime).format('HH:mm')),
+      ...requestedItems.map((request) => dayjs(request.sortTime).format('HH:mm')),
+    ]);
     const publishedAvailabilityByTime = new Map(
       coachAvailability.map((slot) => [dayjs(slot.startsAt).format('HH:mm'), slot])
     );
@@ -330,8 +390,8 @@ export default function HomeScreen() {
       }
     }
 
-    return [...scheduledItems, ...availableItems].sort((a, b) => a.sortTime - b.sortTime);
-  }, [classes, coachAvailability, selectedDate]);
+    return [...scheduledItems, ...requestedItems, ...availableItems].sort((a, b) => a.sortTime - b.sortTime);
+  }, [classes, coachAvailability, pendingPTRequests, selectedDate]);
 
   const handleSelectedDateChange = (date: string) => {
     setSelectedDate(date);
@@ -800,8 +860,56 @@ export default function HomeScreen() {
     );
   };
 
+  const renderRequestedSlotItem = (item: RequestedSlotItem) => {
+    const isResponding = ptRequestResponseMutation.isPending
+      && ptRequestResponseMutation.variables?.requestId === item.request.id;
+
+    return (
+      <View style={styles.classCardWrapper}>
+        <ThemedView
+          type="surface"
+          style={[styles.classCard, styles.requestedCard, { borderColor: theme.primary }]}
+        >
+          <View style={[styles.timeContainer, { borderRightColor: theme.backgroundElement }]}>
+            <ThemedText numberOfLines={1} style={[styles.timeText, { color: theme.primary }]}>{item.time}</ThemedText>
+          </View>
+          <View style={styles.detailsContainer}>
+            <ThemedText style={styles.classTitle}>{item.request.clientName}</ThemedText>
+            <ThemedText themeColor="textSecondary" style={styles.availableHint}>PT request • Credit reserved</ThemedText>
+          </View>
+          <View style={styles.requestActions}>
+            <TouchableOpacity
+              accessibilityLabel={`Decline PT request from ${item.request.clientName}`}
+              disabled={ptRequestResponseMutation.isPending}
+              onPress={() => ptRequestResponseMutation.mutate({ requestId: item.request.id, decision: 'declined' })}
+              style={[styles.requestActionButton, { backgroundColor: theme.backgroundElement }]}
+            >
+              <AppSymbol name="xmark.circle.fill" size={18} tintColor={theme.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityLabel={`Accept PT request from ${item.request.clientName}`}
+              disabled={ptRequestResponseMutation.isPending}
+              onPress={() => ptRequestResponseMutation.mutate({ requestId: item.request.id, decision: 'accepted' })}
+              style={[styles.requestActionButton, { backgroundColor: theme.primary }]}
+            >
+              {isResponding ? (
+                <ActivityIndicator size="small" color={theme.onPrimary} />
+              ) : (
+                <AppSymbol name="checkmark" size={18} tintColor={theme.onPrimary} />
+              )}
+            </TouchableOpacity>
+          </View>
+        </ThemedView>
+      </View>
+    );
+  };
+
   const renderScheduleItem = ({ item }: { item: ScheduleItem }) => (
-    item.kind === 'available' ? renderAvailableSlotItem(item) : renderClassItem(item)
+    item.kind === 'available'
+      ? renderAvailableSlotItem(item)
+      : item.kind === 'requested'
+        ? renderRequestedSlotItem(item)
+        : renderClassItem(item)
   );
 
   return (
@@ -1071,11 +1179,14 @@ const styles = StyleSheet.create({
   classCardWrapper: { marginBottom: Spacing.two },
   classCard: { flexDirection: 'row', borderRadius: Spacing.two, padding: 12, alignItems: 'center' },
   availableCard: { borderWidth: 1 },
+  requestedCard: { borderWidth: 1 },
   timeContainer: { width: 80, minWidth: 80, borderRightWidth: 1, marginRight: Spacing.three },
   timeText: { fontSize: 15, fontWeight: '700' },
   detailsContainer: { flex: 1 },
   classTitle: { fontSize: 15, fontWeight: '600', marginBottom: 2 },
   availableHint: { fontSize: 11, lineHeight: 14, fontWeight: '600' },
+  requestActions: { flexDirection: 'row', gap: Spacing.one },
+  requestActionButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 
   cardActionContainer: { justifyContent: 'center', alignItems: 'flex-end', minWidth: 48 },
   cardActionContainerBadge: { justifyContent: 'flex-start', alignSelf: 'stretch', minWidth: 30 },

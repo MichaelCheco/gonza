@@ -23,7 +23,8 @@
       },
       "predictiveBackGestureEnabled": false,
       "softwareKeyboardLayoutMode": "resize",
-      "package": "com.michael_checo.gonza"
+      "package": "com.michael_checo.gonza",
+      "googleServicesFile": "google-services.json"
     },
     "web": {
       "output": "static",
@@ -41,7 +42,14 @@
           }
         }
       ],
-      "expo-image"
+      "expo-image",
+      [
+        "expo-notifications",
+        {
+          "color": "#ED2024",
+          "defaultChannel": "booking-requests"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

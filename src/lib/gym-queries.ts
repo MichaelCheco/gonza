@@ -58,6 +58,21 @@ export type CoachAvailabilitySlot = {
   endsAt: string;
 };
 
+export type AdminPTRequest = {
+  id: string;
+  clientId: string;
+  clientName: string;
+  availabilitySlotId: string;
+  startsAt: string;
+  endsAt: string;
+  coachName: string;
+  status: 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'expired';
+  requestedAt: string;
+  isUnlimited: boolean;
+};
+
+export type PTRequestDecision = 'accepted' | 'declined';
+
 export type RosterItem = {
   id: string;
   clientId: string;
@@ -85,6 +100,7 @@ export const gymQueryKeys = {
   roster: (classId: string | null | undefined) => ['gym', 'rosters', classId ?? 'none'] as const,
   coachAvailability: ['gym', 'coach-availability'] as const,
   coachAvailabilityByDate: (date: string) => ['gym', 'coach-availability', date] as const,
+  ptRequests: ['gym', 'pt-requests'] as const,
 };
 
 export function decorateClient(client: any): ClientRecord {
@@ -292,6 +308,68 @@ export async function removeCoachAvailability(slotId: string): Promise<void> {
     .eq('status', 'available');
 
   if (error) throw error;
+}
+
+export async function fetchPendingPTRequests(): Promise<AdminPTRequest[]> {
+  const { error: finalizeError } = await supabase.rpc('finalize_expired_pt_requests');
+  if (finalizeError) throw finalizeError;
+
+  const { data, error } = await supabase
+    .from('pt_booking_requests')
+    .select(`
+      id,
+      client_id,
+      availability_slot_id,
+      starts_at,
+      ends_at,
+      coach_name,
+      status,
+      requested_at,
+      is_unlimited,
+      clients ( id, first_name, last_name )
+    `)
+    .eq('status', 'pending')
+    .order('starts_at', { ascending: true });
+
+  if (error) throw error;
+
+  return (data ?? []).map((row) => {
+    const clientData = Array.isArray(row.clients) ? row.clients[0] : row.clients;
+    return {
+      id: row.id.toString(),
+      clientId: row.client_id.toString(),
+      clientName: `${clientData?.first_name ?? ''} ${clientData?.last_name ?? ''}`.trim() || 'Client',
+      availabilitySlotId: row.availability_slot_id.toString(),
+      startsAt: row.starts_at,
+      endsAt: row.ends_at,
+      coachName: row.coach_name,
+      status: row.status as AdminPTRequest['status'],
+      requestedAt: row.requested_at,
+      isUnlimited: row.is_unlimited,
+    };
+  });
+}
+
+export async function respondToPTRequest(
+  requestId: string,
+  decision: PTRequestDecision
+): Promise<{ requestId: string; status: AdminPTRequest['status']; bookingId: string | null; creditRefunded: boolean }> {
+  const { data, error } = await supabase.rpc('respond_to_pt_request', {
+    p_request_id: Number(requestId),
+    p_decision: decision,
+  });
+
+  if (error) throw error;
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) throw new Error('The personal training request could not be updated.');
+
+  return {
+    requestId: row.request_id.toString(),
+    status: row.request_status as AdminPTRequest['status'],
+    bookingId: row.booking_id?.toString() ?? null,
+    creditRefunded: row.credit_refunded,
+  };
 }
 
 export async function fetchRoster(classId: string): Promise<RosterItem[]> {

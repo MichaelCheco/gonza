@@ -55,7 +55,7 @@ This file is the source of truth for the Supabase Postgres layout. Read it befor
 | `expiration_date` | `date` | Nullable |
 | `payment_status` | `text` | Existing values include `paid`, `unpaid`, and `voided` |
 
-Finite credits are consumed when a booking is created. A cancellation at or before the booking cutoff returns the credit atomically. Late cancellations do not.
+Finite credits are consumed when a group booking is created or reserved when a PT request is submitted. Declined, withdrawn, and expired PT requests return the reserved credit atomically. Accepted PT requests convert the reservation into a booking without charging twice. A booking cancellation at or before the cutoff returns the credit; late cancellations do not.
 
 ## Tables `class_templates` and `classes`
 
@@ -114,10 +114,33 @@ A coach profile is created automatically when an Auth user is added to `app_admi
 | `id` | `int8` | Primary identity |
 | `coach_user_id` | `uuid` | References `coach_profiles` |
 | `starts_at`, `ends_at` | `timestamptz` | Slot range, up to 8 hours |
-| `status` | `text` | `available`, `booked`, or `blocked` |
+| `status` | `text` | `available`, `requested`, `booked`, or `blocked` |
 | `created_at`, `updated_at` | `timestamptz` | Audit fields |
 
-Clients can read only future `available` rows. Booking locks a slot, creates its PT `classes` row, and marks the slot `booked` in one transaction. A client cancellation reopens a future slot.
+Clients can read future `available` rows plus their own future `requested` row. A request locks the slot and marks it `requested`; acceptance creates its PT `classes` row and marks the slot `booked`. Decline or withdrawal reopens a future slot, while expiry blocks the past slot.
+
+## Table `pt_booking_requests`
+
+Audited PT approval workflow addressed to the single owner (`faba07b2-d934-4f47-ba79-59b409259650`).
+
+| Name | Type | Notes |
+|------|------|-------|
+| `id` | `int8` | Primary identity |
+| `client_id` | `int8` | Requesting client |
+| `availability_slot_id` | `int8` | Exclusively held availability row |
+| `client_package_id` | `int8` | Reserved entitlement |
+| `admin_user_id` | `uuid` | Fixed owner recipient |
+| `booking_id` | `int8` | Set only after acceptance |
+| `session_title`, `starts_at`, `ends_at`, `coach_name` | mixed | Immutable request snapshots |
+| `is_unlimited` | `boolean` | Whether the held entitlement is unlimited |
+| `status` | `text` | `pending`, `accepted`, `declined`, `withdrawn`, or `expired` |
+| credit/timeline fields | `timestamptz` | Reservation, release, refund, response, withdrawal, expiry, and audit times |
+
+Only one pending request can hold a slot. Pending requests reserve one finite PT credit, or record the unlimited entitlement without decrementing it. A one-minute database job expires unresolved requests at their start time and returns finite credits exactly once.
+
+## Table `push_tokens`
+
+Stores unique Expo push tokens linked to `auth.users`. Users register and remove their own device tokens through identity-derived RPCs; direct writes are not granted. A protected Edge Function reads tokens with the service role to deliver PT request and decision notifications.
 
 ## Table `bookings`
 
@@ -154,9 +177,9 @@ RLS is enabled on every public table.
 
 - Admin policies preserve full management access for users in `app_admins`.
 - Clients can select and update only their linked profile row.
-- Clients can select only their own entitlements, roster entries, and bookings.
+- Clients can select only their own entitlements, roster entries, bookings, PT requests, and push tokens.
 - Authenticated members can select public group sessions/templates, active coaches, future open coach availability, package catalog rows, and gym settings.
-- Clients receive no direct insert/update/delete policy for bookings or entitlement balances. Booking writes occur only through identity-derived RPCs.
+- Clients receive no direct insert/update/delete policy for bookings, PT requests, push tokens, or entitlement balances. Writes occur only through identity-derived RPCs.
 - `anon` has no table or booking-function access.
 - New Data API tables, sequences, and functions use explicit grants.
 
@@ -167,9 +190,13 @@ RLS is enabled on every public table.
 | `claim_client_profile()` | Returns the current link, claims one unlinked row matching the confirmed Auth email, or creates a linked profile when no match exists |
 | `get_bookable_schedule(p_start_at, p_end_at)` | Returns combined group classes and open PT slots with current-member booking state |
 | `book_my_group_class(p_class_id)` | Locks the class and entitlement, deducts one finite group credit, then creates booking and roster rows |
-| `book_my_pt_slot(p_availability_slot_id)` | Locks availability and entitlement, deducts one PT credit, creates the PT class/booking/roster, and closes the slot |
+| `request_my_pt_slot(p_availability_slot_id)` | Locks availability and entitlement, reserves one PT credit, creates a pending owner request, and holds the slot |
+| `withdraw_my_pt_request(p_request_id)` | Withdraws the caller-owned pending request, releases its credit, and reopens the future slot |
 | `cancel_my_booking(p_booking_id)` | Locks the caller-owned booking, enforces start/cutoff rules, refunds when eligible, and reopens PT availability |
 | `finalize_my_past_bookings()` | Marks the current client's ended, never-checked-in reservations as `no_show` before history is read |
+| `finalize_expired_pt_requests()` | Expires and releases unresolved PT requests whose start time has passed |
+| `register_my_push_token(p_expo_push_token, p_platform)` | Registers or reassigns the caller's Expo push token |
+| `unregister_my_push_token(p_expo_push_token)` | Removes the caller's Expo push token |
 
 Client mutation RPCs are `SECURITY DEFINER` because clients cannot directly alter credit ledgers or admin-owned schedule rows. Each derives identity from `auth.uid()`, sets an empty search path, schema-qualifies every relation, and is executable only by `authenticated`.
 
@@ -184,4 +211,5 @@ Client mutation RPCs are `SECURITY DEFINER` because clients cannot directly alte
 | `create_client_and_group_check_in(p_class_id, p_full_name)` | Creates a walk-in, attaches First Class Free, and checks in |
 | `undo_check_in(p_class_id, p_client_id)` | Restores a reservation for bookings, or restores a finite credit for walk-ins |
 | `cancel_session(p_class_id)` | Admin cancellation that refunds held finite credits and cancels linked bookings |
+| `respond_to_pt_request(p_request_id, p_decision)` | Owner-only acceptance or decline; acceptance creates booking/class/roster without another charge, while decline refunds and reopens the slot |
 | `generate_classes_from_templates(p_start_date, p_end_date)` | Inserts missing template sessions including duration and bookability |

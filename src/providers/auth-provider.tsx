@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 
 import { MIN_PASSWORD_LENGTH, validateEmail, validateNewPassword } from '@/lib/auth-validation';
 import { queryClient } from '@/lib/query-client';
+import { unregisterCurrentPushToken } from '@/lib/push-notifications';
 import { supabase } from '../../utils/supabase';
 
 export type AuthStatus = 'loading' | 'signedOut' | 'checkingAccess' | 'authorized' | 'unauthorized';
@@ -276,6 +277,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    await unregisterCurrentPushToken();
     accessCheckIdRef.current += 1;
     verifiedUserIdRef.current = null;
     clearProtectedState();

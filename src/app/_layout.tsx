@@ -8,6 +8,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Colors } from '@/constants/theme';
 import { useGymRealtimeInvalidation } from '@/hooks/use-gym-realtime-invalidation';
 import { queryClient, registerQueryFocusManager } from '@/lib/query-client';
+import { usePushNotifications } from '@/lib/push-notifications';
 import { AuthProvider, useAuth } from '@/providers/auth-provider';
 
 function LoadingGate() {
@@ -23,13 +24,14 @@ function LoadingGate() {
 
 function RootLayoutNav() {
   const scheme = useColorScheme();
-  const { role, status } = useAuth();
+  const { role, session, status } = useAuth();
 
   useEffect(() => {
     registerQueryFocusManager();
   }, []);
 
   useGymRealtimeInvalidation(queryClient, status === 'authorized');
+  usePushNotifications(status === 'authorized', session?.user.id);
 
   if (status === 'loading' || status === 'checkingAccess') {
     return <LoadingGate />;

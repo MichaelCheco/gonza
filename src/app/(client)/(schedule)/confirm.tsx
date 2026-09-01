@@ -63,6 +63,8 @@ export default function ConfirmBookingScreen() {
     ? gymTime(session.startsAt, timezone).subtract(cancellationHours, 'hour')
     : null;
   const afterCutoff = cutoff ? dayjs().isAfter(cutoff) : false;
+  const isPTRequest = kind === 'personal_training';
+  const isPending = session?.requestStatus === 'pending';
 
   const bookingMutation = useMutation({
     mutationFn: ({ sessionKind, id }: { sessionKind: SessionKind; id: string }) => (
@@ -73,11 +75,15 @@ export default function ConfirmBookingScreen() {
         queryClient.invalidateQueries({ queryKey: clientQueryKeys.schedules }),
         queryClient.invalidateQueries({ queryKey: clientQueryKeys.profile(clientId) }),
         queryClient.invalidateQueries({ queryKey: clientQueryKeys.bookings(clientId) }),
+        queryClient.invalidateQueries({ queryKey: clientQueryKeys.ptRequests(clientId) }),
       ]);
       router.replace('/bookings' as Href);
     },
     onError: () => {
-      Alert.alert('Booking Not Completed', 'The session may have changed. Refresh the schedule and try again.');
+      Alert.alert(
+        kind === 'personal_training' ? 'Request Not Sent' : 'Booking Not Completed',
+        'The session may have changed. Refresh the schedule and try again.'
+      );
       scheduleQuery.refetch();
       profileQuery.refetch();
     },
@@ -87,14 +93,16 @@ export default function ConfirmBookingScreen() {
     if (!session || bookingMutation.isPending) return;
 
     Alert.alert(
-      'Confirm Booking',
-      afterCutoff
+      isPTRequest ? 'Send PT Request' : 'Confirm Booking',
+      isPTRequest
+        ? 'One PT credit will be reserved while the owner reviews your request. It will be returned if the request is declined, withdrawn, or expires.'
+        : afterCutoff
         ? 'This session is inside the cancellation window. Booking now means this credit will not be refunded if you cancel.'
         : `One ${kind === 'group' ? 'group class' : 'PT'} credit will be applied. Cancel at least ${cancellationHours} hours before the session for a refund.`,
       [
         { text: 'Not Yet', style: 'cancel' },
         {
-          text: 'Book Session',
+          text: isPTRequest ? 'Send Request' : 'Book Session',
           onPress: () => bookingMutation.mutate({ sessionKind: kind, id: session.id }),
         },
       ]
@@ -156,10 +164,14 @@ export default function ConfirmBookingScreen() {
 
   const start = gymTime(session.startsAt, timezone);
   const end = gymTime(session.endsAt, timezone);
-  const remainingLabel = entitlement?.hasUnlimited
+  const remainingLabel = isPending
+    ? 'Credit reserved'
+    : entitlement?.hasUnlimited
     ? 'Unlimited membership'
-    : `${entitlement?.usableClasses ?? 0} before booking`;
-  const disabledReason = session.isBooked
+    : `${entitlement?.usableClasses ?? 0} before ${isPTRequest ? 'request' : 'booking'}`;
+  const disabledReason = isPending
+    ? 'Your request is awaiting the owner’s decision.'
+    : session.isBooked
     ? 'You already have this booking.'
     : !hasCredit
       ? `You need an active ${kind === 'group' ? 'group pass' : 'PT credit'} to book.`
@@ -199,11 +211,13 @@ export default function ConfirmBookingScreen() {
               <ThemedText themeColor="textSecondary" style={styles.detailLabel}>Pass balance</ThemedText>
               <ThemedText selectable style={styles.detailValue}>{remainingLabel}</ThemedText>
             </View>
-            {!entitlement?.hasUnlimited && hasCredit && (
+            {!isPending && !entitlement?.hasUnlimited && hasCredit && (
               <>
                 <View style={[styles.rowDivider, { backgroundColor: theme.backgroundSelected }]} />
                 <View style={styles.detailRow}>
-                  <ThemedText themeColor="textSecondary" style={styles.detailLabel}>After booking</ThemedText>
+                  <ThemedText themeColor="textSecondary" style={styles.detailLabel}>
+                    After {isPTRequest ? 'request' : 'booking'}
+                  </ThemedText>
                   <ThemedText selectable style={styles.detailValue}>{Math.max((entitlement?.usableClasses ?? 1) - 1, 0)} remaining</ThemedText>
                 </View>
               </>
@@ -212,22 +226,29 @@ export default function ConfirmBookingScreen() {
         </View>
 
         <View style={styles.detailSection}>
-          <ThemedText style={styles.sectionTitle}>Cancellation Policy</ThemedText>
+          <ThemedText style={styles.sectionTitle}>{isPTRequest ? 'Request Policy' : 'Cancellation Policy'}</ThemedText>
           <View style={[
             styles.policyCard,
-            { backgroundColor: afterCutoff ? theme.warningSoft : theme.surfaceElevated, borderColor: afterCutoff ? theme.warning : theme.borderStrong },
+            {
+              backgroundColor: !isPTRequest && afterCutoff ? theme.warningSoft : theme.surfaceElevated,
+              borderColor: !isPTRequest && afterCutoff ? theme.warning : theme.borderStrong,
+            },
           ]}>
             <AppSymbol
-              name={afterCutoff ? 'exclamationmark.triangle.fill' : 'clock.arrow.circlepath'}
+              name={isPTRequest ? 'clock.arrow.circlepath' : afterCutoff ? 'exclamationmark.triangle.fill' : 'clock.arrow.circlepath'}
               size={22}
-              tintColor={afterCutoff ? theme.warning : theme.success}
+              tintColor={!isPTRequest && afterCutoff ? theme.warning : theme.success}
             />
             <View style={styles.policyText}>
               <ThemedText style={styles.policyTitle}>
-                {afterCutoff ? 'Inside the cancellation window' : `${cancellationHours}-hour credit refund`}
+                {isPTRequest
+                  ? isPending ? 'Awaiting owner approval' : 'Credit held during review'
+                  : afterCutoff ? 'Inside the cancellation window' : `${cancellationHours}-hour credit refund`}
               </ThemedText>
               <ThemedText selectable themeColor="textSecondary" style={styles.policyBody}>
-                {afterCutoff
+                {isPTRequest
+                  ? 'You can withdraw a pending request before the session starts. Declined, withdrawn, and expired requests automatically release the reserved credit.'
+                  : afterCutoff
                   ? 'You can still cancel before the session starts, but the credit will not be returned.'
                   : `Cancel by ${cutoff?.format('ddd, MMM D [at] h:mm A')} to automatically return the credit.`}
               </ThemedText>
@@ -258,7 +279,7 @@ export default function ConfirmBookingScreen() {
               styles.primaryButtonText,
               { color: disabledReason ? theme.textSecondary : theme.onPrimary },
             ]}>
-              {session.isBooked ? 'Already Booked' : 'Confirm Booking'}
+              {isPending ? 'Request Pending' : session.isBooked ? 'Already Booked' : isPTRequest ? 'Send Request' : 'Confirm Booking'}
             </ThemedText>
           )}
         </Pressable>

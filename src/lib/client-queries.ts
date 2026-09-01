@@ -19,9 +19,12 @@ export type BookableSession = {
   endsAt: string;
   coachName: string;
   isBooked: boolean;
+  requestId: string | null;
+  requestStatus: PTRequestStatus | null;
 };
 
 export type BookingStatus = 'booked' | 'attended' | 'no_show' | 'cancelled';
+export type PTRequestStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'expired';
 
 export type ClientBooking = {
   id: string;
@@ -34,6 +37,21 @@ export type ClientBooking = {
   cancellationCutoffAt: string;
   cancelledAt: string | null;
   cancellationReason: string | null;
+  creditRefundedAt: string | null;
+};
+
+export type ClientPTRequest = {
+  id: string;
+  availabilitySlotId: string;
+  sessionTitle: string;
+  startsAt: string;
+  endsAt: string;
+  coachName: string;
+  status: PTRequestStatus;
+  requestedAt: string;
+  respondedAt: string | null;
+  withdrawnAt: string | null;
+  expiredAt: string | null;
   creditRefundedAt: string | null;
 };
 
@@ -62,16 +80,23 @@ export type ClientProfileUpdate = {
 };
 
 export type BookingMutationResult = {
-  bookingId: string;
+  bookingId: string | null;
+  requestId: string | null;
   remainingAfter: number | null;
   isUnlimited: boolean;
-  cancellationCutoffAt: string;
+  cancellationCutoffAt: string | null;
 };
 
 export type CancellationResult = {
   bookingId: string;
   creditRefunded: boolean;
   cancellationStatus: string;
+};
+
+export type PTRequestWithdrawalResult = {
+  requestId: string;
+  requestStatus: PTRequestStatus;
+  creditRefunded: boolean;
 };
 
 export type ClientGymSettings = {
@@ -87,6 +112,7 @@ export const clientQueryKeys = {
     ['client', 'schedule', startDate, endDateExclusive, timezone] as const
   ),
   bookings: (clientId: number | null | undefined) => ['client', 'bookings', clientId ?? 'none'] as const,
+  ptRequests: (clientId: number | null | undefined) => ['client', 'pt-requests', clientId ?? 'none'] as const,
   settings: ['client', 'settings'] as const,
 };
 
@@ -127,6 +153,8 @@ export async function fetchBookableSchedule(
     endsAt: row.ends_at,
     coachName: row.coach_name,
     isBooked: row.is_booked,
+    requestId: row.request_id?.toString() ?? null,
+    requestStatus: (row.request_status as PTRequestStatus | null) ?? null,
   }));
 }
 
@@ -240,8 +268,50 @@ export async function fetchClientBookings(clientId: number): Promise<ClientBooki
   }));
 }
 
+export async function fetchClientPTRequests(clientId: number): Promise<ClientPTRequest[]> {
+  const { error: finalizeError } = await supabase.rpc('finalize_expired_pt_requests');
+  if (finalizeError) throw finalizeError;
+
+  const { data, error } = await supabase
+    .from('pt_booking_requests')
+    .select(`
+      id,
+      availability_slot_id,
+      session_title,
+      starts_at,
+      ends_at,
+      coach_name,
+      status,
+      requested_at,
+      responded_at,
+      withdrawn_at,
+      expired_at,
+      credit_refunded_at
+    `)
+    .eq('client_id', clientId)
+    .neq('status', 'accepted')
+    .order('starts_at', { ascending: false });
+
+  if (error) throw error;
+
+  return (data ?? []).map((row) => ({
+    id: row.id.toString(),
+    availabilitySlotId: row.availability_slot_id.toString(),
+    sessionTitle: row.session_title,
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    coachName: row.coach_name,
+    status: row.status as PTRequestStatus,
+    requestedAt: row.requested_at,
+    respondedAt: row.responded_at,
+    withdrawnAt: row.withdrawn_at,
+    expiredAt: row.expired_at,
+    creditRefundedAt: row.credit_refunded_at,
+  }));
+}
+
 export async function bookClientSession(kind: SessionKind, sessionId: string): Promise<BookingMutationResult> {
-  const rpcName = kind === 'group' ? 'book_my_group_class' : 'book_my_pt_slot';
+  const rpcName = kind === 'group' ? 'book_my_group_class' : 'request_my_pt_slot';
   const rpcParams = kind === 'group'
     ? { p_class_id: Number(sessionId) }
     : { p_availability_slot_id: Number(sessionId) };
@@ -253,10 +323,28 @@ export async function bookClientSession(kind: SessionKind, sessionId: string): P
   if (!row) throw new Error('The booking could not be completed.');
 
   return {
-    bookingId: row.booking_id.toString(),
+    bookingId: row.booking_id?.toString() ?? null,
+    requestId: row.request_id?.toString() ?? null,
     remainingAfter: row.remaining_after,
     isUnlimited: row.is_unlimited,
-    cancellationCutoffAt: row.cancellation_cutoff_at,
+    cancellationCutoffAt: row.cancellation_cutoff_at ?? null,
+  };
+}
+
+export async function withdrawPTRequest(requestId: string): Promise<PTRequestWithdrawalResult> {
+  const { data, error } = await supabase.rpc('withdraw_my_pt_request', {
+    p_request_id: Number(requestId),
+  });
+
+  if (error) throw error;
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) throw new Error('The personal training request could not be withdrawn.');
+
+  return {
+    requestId: row.request_id.toString(),
+    requestStatus: row.request_status as PTRequestStatus,
+    creditRefunded: row.credit_refunded,
   };
 }
 

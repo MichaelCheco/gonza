@@ -175,7 +175,8 @@ export default function ClientScheduleScreen() {
       ? '1-on-1 personal training'
       : 'group class';
     const hasCredit = session.kind === 'personal_training' ? ptHasCredit : groupHasCredit;
-    const statusLabel = session.isBooked ? 'Booked' : !hasCredit ? 'Pass required' : null;
+    const isPending = session.requestStatus === 'pending';
+    const statusLabel = isPending ? 'Request pending' : session.isBooked ? 'Booked' : !hasCredit ? 'Pass required' : null;
     const metadata = [duration, session.coachName].filter(Boolean).join(' · ');
     const accessibilityLabel = [
       session.title,
@@ -184,12 +185,14 @@ export default function ClientScheduleScreen() {
       duration,
       session.coachName,
       statusLabel,
-      session.isBooked ? 'View booking' : 'Reserve',
+      isPending ? 'View request' : session.isBooked ? 'View booking' : session.kind === 'personal_training' ? 'Request' : 'Reserve',
     ].filter(Boolean).join(', ');
 
     return (
       <SessionSummaryCard
-        accessibilityHint={session.isBooked
+        accessibilityHint={isPending
+          ? 'Opens your pending personal training request'
+          : session.isBooked
           ? 'Opens your booking details'
           : !hasCredit
             ? 'Opens session details and pass requirements'
@@ -207,13 +210,13 @@ export default function ClientScheduleScreen() {
         trailing={(
           <View style={[
             styles.reserveButton,
-            { backgroundColor: session.isBooked ? theme.backgroundElement : theme.primary },
+            { backgroundColor: session.isBooked || isPending ? theme.backgroundElement : theme.primary },
           ]}>
             <ThemedText
               type="captionStrong"
-              style={{ color: session.isBooked ? theme.text : theme.onPrimary }}
+              style={{ color: session.isBooked || isPending ? theme.text : theme.onPrimary }}
             >
-              {session.isBooked ? 'View' : 'Reserve'}
+              {isPending ? 'Pending' : session.isBooked ? 'View' : session.kind === 'personal_training' ? 'Request' : 'Reserve'}
             </ThemedText>
           </View>
         )}
@@ -226,7 +229,7 @@ export default function ClientScheduleScreen() {
         {statusLabel ? (
           <SessionStatus
             label={statusLabel}
-            tone={session.isBooked ? 'success' : 'warning'}
+            tone={session.isBooked ? 'success' : isPending ? 'muted' : 'warning'}
           />
         ) : null}
       </SessionSummaryCard>

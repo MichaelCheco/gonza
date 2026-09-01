@@ -15,9 +15,12 @@
 
 begin;
 
+set local app.suppress_pt_request_push = 'on';
+
 do $$
 declare
   v_target_user_id constant uuid := '2400e8aa-b186-40f3-8f05-39ebe0cc2577';
+  v_owner_user_id constant uuid := 'faba07b2-d934-4f47-ba79-59b409259650';
   v_client_id bigint;
   v_coach_user_id uuid;
   v_coach_name text;
@@ -65,6 +68,7 @@ begin
   into v_coach_user_id, v_coach_name
   from public.coach_profiles as cp
   where cp.is_active
+    and cp.user_id = v_owner_user_id
   order by cp.created_at, cp.user_id
   limit 1;
 
@@ -73,6 +77,10 @@ begin
   end if;
 
   -- Clean up both the current fixture IDs and artifacts from the earlier script.
+  delete from public.pt_booking_requests
+  where id = -774000001
+     or (client_id = v_client_id and availability_slot_id = -824000002);
+
   delete from public.attendance
   where booking_id in (
     -724000001, -724000002, -724000003, -724000004, -724000005,
@@ -154,7 +162,7 @@ begin
   overriding system value
   values
     (-524000001, v_client_id, v_group_package_id, v_group_package_credits, v_today - 30, v_today + 90, 'paid'),
-    (-524000002, v_client_id, v_pt_package_id, v_pt_package_credits, v_today - 30, v_today + 90, 'paid');
+    (-524000002, v_client_id, v_pt_package_id, greatest(v_pt_package_credits - 1, 0), v_today - 30, v_today + 90, 'paid');
 
   -- Materialize only the gym's existing recurring templates.
   perform public.generate_classes_from_templates(v_today, v_today + 14);
@@ -248,7 +256,7 @@ begin
       -824000002, v_coach_user_id,
       ((v_today + 1) + time '10:00') at time zone v_timezone,
       ((v_today + 1) + time '10:45') at time zone v_timezone,
-      'available'
+      'requested'
     ),
     (
       -824000003, v_coach_user_id,
@@ -269,6 +277,27 @@ begin
       ((v_today - 2) + time '16:00') at time zone v_timezone,
       'available'
     );
+
+  insert into public.pt_booking_requests (
+    id, client_id, availability_slot_id, client_package_id, admin_user_id,
+    session_title, starts_at, ends_at, coach_name, is_unlimited, status,
+    requested_at
+  )
+  overriding system value
+  values (
+    -774000001,
+    v_client_id,
+    -824000002,
+    -524000002,
+    v_owner_user_id,
+    'Personal Training',
+    ((v_today + 1) + time '10:00') at time zone v_timezone,
+    ((v_today + 1) + time '10:45') at time zone v_timezone,
+    v_coach_name,
+    false,
+    'pending',
+    now() - interval '30 minutes'
+  );
 
   -- A booked PT slot requires the same standard concrete row created by the booking RPC.
   insert into public.classes (
@@ -380,14 +409,15 @@ $$;
 
 commit;
 
--- Expected: 2 entitlements, 1 direct PT class, 6 PT slots, 8 bookings,
--- 3 roster rows, and 0 legacy seed packages.
+-- Expected: 2 entitlements, 1 direct PT class, 6 PT slots, 1 pending PT request,
+-- 8 bookings, 3 roster rows, and 0 legacy seed packages.
 select
   c.id as client_id,
   c.user_id,
   (select count(*) from public.client_packages cp where cp.client_id = c.id and cp.id in (-524000001, -524000002)) as seeded_entitlements,
   (select count(*) from public.classes cl where cl.id = -924000001 and cl.title = 'Personal Training') as seeded_pt_classes,
   (select count(*) from public.coach_availability ca where ca.id between -824000006 and -824000001) as seeded_pt_slots,
+  (select count(*) from public.pt_booking_requests r where r.id = -774000001 and r.status = 'pending') as seeded_pt_requests,
   (select count(*) from public.bookings b where b.client_id = c.id and b.id between -724000008 and -724000001) as seeded_bookings,
   (select count(*) from public.attendance a where a.booking_id between -724000008 and -724000001) as seeded_roster_rows,
   (select count(*) from public.packages p where p.id in (-624000001, -624000002)) as legacy_seed_packages_remaining

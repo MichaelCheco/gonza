@@ -5,7 +5,7 @@ import { gymQueryKeys } from '@/lib/gym-queries';
 import { clientQueryKeys } from '@/lib/client-queries';
 import { supabase } from '../../utils/supabase';
 
-const REALTIME_TABLES = ['clients', 'client_packages', 'classes', 'attendance', 'packages', 'bookings', 'coach_availability'] as const;
+const REALTIME_TABLES = ['clients', 'client_packages', 'classes', 'attendance', 'packages', 'bookings', 'coach_availability', 'pt_booking_requests'] as const;
 
 export function useGymRealtimeInvalidation(queryClient: QueryClient, enabled: boolean) {
   useEffect(() => {
@@ -44,6 +44,12 @@ export function useGymRealtimeInvalidation(queryClient: QueryClient, enabled: bo
 
           if (table === 'client_packages') {
             queryClient.invalidateQueries({ queryKey: gymQueryKeys.clientClassHistories });
+          }
+
+          if (table === 'pt_booking_requests') {
+            queryClient.invalidateQueries({ queryKey: gymQueryKeys.ptRequests });
+            queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailability });
+            queryClient.invalidateQueries({ queryKey: gymQueryKeys.classes });
           }
         }
       );
