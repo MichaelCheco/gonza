@@ -16,7 +16,9 @@ import { SessionServiceLabel, SessionStatus, SessionSummaryCard } from '@/compon
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Radius, Spacing, Typography } from '@/constants/theme';
+import { useGymTimezone } from '@/hooks/use-gym-timezone';
 import { useTheme } from '@/hooks/use-theme';
+import { gymTime } from '@/lib/date-time';
 import {
   AdminPTRequest,
   fetchPendingPTRequests,
@@ -24,10 +26,10 @@ import {
   PTRequestDecision,
   respondToPTRequest,
 } from '@/lib/gym-queries';
-import { dayjs } from '@/lib/date-time';
 
 export default function RequestsScreen() {
   const theme = useTheme();
+  const timezone = useGymTimezone();
   const queryClient = useQueryClient();
   const requestsQuery = useQuery({
     queryKey: gymQueryKeys.ptRequests,
@@ -40,7 +42,7 @@ export default function RequestsScreen() {
   }, [refetchRequests]));
 
   const responseMutation = useMutation({
-    mutationFn: ({ requestId, decision }: { requestId: string; decision: PTRequestDecision }) => (
+    mutationFn: ({ requestId, decision }: { requestId: number; decision: PTRequestDecision }) => (
       respondToPTRequest(requestId, decision)
     ),
     onSuccess: async (result) => {
@@ -74,8 +76,8 @@ export default function RequestsScreen() {
   };
 
   const renderRequest = (request: AdminPTRequest) => {
-    const start = dayjs(request.startsAt);
-    const end = dayjs(request.endsAt);
+    const start = gymTime(request.startsAt, timezone);
+    const end = gymTime(request.endsAt, timezone);
     const isCurrent = responseMutation.isPending
       && responseMutation.variables?.requestId === request.id;
 
@@ -101,7 +103,7 @@ export default function RequestsScreen() {
         <View style={styles.requestMeta}>
           <SessionStatus label="Credit reserved" tone="muted" />
           <ThemedText type="caption" themeColor="textSecondary">
-            Requested {dayjs(request.requestedAt).format('MMM D, h:mm A')}
+            Requested {gymTime(request.requestedAt, timezone).format('MMM D, h:mm A')}
           </ThemedText>
         </View>
         <View style={styles.actionRow}>

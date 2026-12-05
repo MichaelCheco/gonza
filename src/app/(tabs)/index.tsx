@@ -1,7 +1,5 @@
 import { BottomSheetBackdrop, BottomSheetFlatList, BottomSheetModal, BottomSheetScrollView, BottomSheetTextInput, BottomSheetView } from '@gorhom/bottom-sheet';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import dayjs from 'dayjs';
-import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { AppSymbol } from '@/components/app-symbol';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +11,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useGymTimezone } from '@/hooks/use-gym-timezone';
 import { useTheme } from '@/hooks/use-theme';
+import {
+  dayjs,
+  formatPickerWallClock,
+  gymDate,
+  gymDateTime,
+  gymTime,
+  gymTodayDate,
+  wallClockToPickerDate,
+} from '@/lib/date-time';
 import {
   AdminPTRequest,
   ClientOption,
@@ -35,8 +43,6 @@ import { useAuth } from '@/providers/auth-provider';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/utils/supabase';
 
-dayjs.extend(customParseFormat);
-
 type CheckInState = {
   status: 'loading' | 'success' | 'error';
   message?: string;
@@ -56,7 +62,7 @@ type AvailableSlotItem = {
   time: string;
   sortTime: number;
   dateTime: string;
-  availabilityId: string | null;
+  availabilityId: number | null;
   published: boolean;
 };
 
@@ -78,38 +84,34 @@ type ScheduleItem = AvailableSlotItem | RequestedSlotItem | ScheduledSessionItem
 const AVAILABLE_SLOT_START_HOUR = 6;
 const AVAILABLE_SLOT_END_HOUR = 21;
 
-const getSessionDateTime = (selectedDate: string, time: string) => (
-  dayjs(`${selectedDate} ${time}`, 'YYYY-MM-DD h:mm A')
-);
-
-const getDefaultPTSessionTime = (selectedDate: string, sessions: SessionType[]) => {
-  const today = dayjs();
-  const selectedDay = dayjs(selectedDate);
-  const dayStartSlot = selectedDay.hour(AVAILABLE_SLOT_START_HOUR).minute(0).second(0).millisecond(0);
-  const nextHourSlot = today.add(1, 'hour').startOf('hour');
-  const firstCandidate = selectedDay.isSame(today, 'day') && nextHourSlot.isAfter(dayStartSlot)
-    ? nextHourSlot
-    : dayStartSlot;
+const getDefaultPTSessionTime = (selectedDate: string, sessions: SessionType[], timezone: string) => {
+  const nowInGym = gymTime(dayjs(), timezone);
+  const isToday = selectedDate === nowInGym.format('YYYY-MM-DD');
+  const nextHour = nowInGym.hour() + 1;
+  const startHour = isToday && nextHour > AVAILABLE_SLOT_START_HOUR
+    ? Math.min(nextHour, AVAILABLE_SLOT_END_HOUR)
+    : AVAILABLE_SLOT_START_HOUR;
   const occupiedSlotTimes = new Set(
-    sessions.map((session) => getSessionDateTime(selectedDate, session.time).format('HH:mm'))
+    sessions.map((session) => gymDateTime(selectedDate, session.time, timezone).format('HH:mm'))
   );
 
-  for (let hour = firstCandidate.hour(); hour <= AVAILABLE_SLOT_END_HOUR; hour += 1) {
-    const slotDateTime = selectedDay.hour(hour).minute(0).second(0).millisecond(0);
+  for (let hour = startHour; hour <= AVAILABLE_SLOT_END_HOUR; hour += 1) {
+    const slotKey = `${String(hour).padStart(2, '0')}:00`;
 
-    if (!occupiedSlotTimes.has(slotDateTime.format('HH:mm'))) {
-      return slotDateTime.toDate();
+    if (!occupiedSlotTimes.has(slotKey)) {
+      return wallClockToPickerDate(hour, 0);
     }
   }
 
-  return firstCandidate.toDate();
+  return wallClockToPickerDate(startHour, 0);
 };
 
 export default function HomeScreen() {
   const theme = useTheme();
+  const timezone = useGymTimezone();
   const { session, signOut } = useAuth();
   const queryClient = useQueryClient();
-  const todayString = dayjs().format('YYYY-MM-DD');
+  const todayString = gymTodayDate(timezone);
   const [selectedDate, setSelectedDate] = useState(todayString);
 
   const editSheetRef = useRef<BottomSheetModal>(null);
@@ -117,21 +119,19 @@ export default function HomeScreen() {
   const editSnapPoints = useMemo(() => ['60%'], []);
   const rosterSnapPoints = useMemo(() => ['75%'], []);
 
-  const [rosterSearchQuery, setRosterSearchQuery] = useState('');
-
   // For adding walk-ins to the roster
   const [addWalkInQuery, setAddWalkInQuery] = useState('');
-  const [rosterActionClientId, setRosterActionClientId] = useState<string | null>(null);
+  const [rosterActionClientId, setRosterActionClientId] = useState<number | null>(null);
   const [creatingRosterClient, setCreatingRosterClient] = useState(false);
-  const [ptCheckInStates, setPtCheckInStates] = useState<Record<string, CheckInState>>({});
+  const [ptCheckInStates, setPtCheckInStates] = useState<Record<number, CheckInState>>({});
 
   const [editingSession, setEditingSession] = useState<SessionType | null>(null);
-  const [selectedAvailabilityId, setSelectedAvailabilityId] = useState<string | null>(null);
+  const [selectedAvailabilityId, setSelectedAvailabilityId] = useState<number | null>(null);
   const [selectedGroupClass, setSelectedGroupClass] = useState<SessionType | null>(null);
 
   const [clientQuery, setClientQuery] = useState('');
   const [selectedClient, setSelectedClient] = useState<ClientOption | null>(null);
-  const [sessionTime, setSessionTime] = useState(new Date());
+  const [sessionTime, setSessionTime] = useState(() => wallClockToPickerDate(AVAILABLE_SLOT_START_HOUR, 0));
   const [showTimePicker, setShowTimePicker] = useState(false);
   const selectedGroupClassId = selectedGroupClass?.id ?? null;
   const {
@@ -150,15 +150,15 @@ export default function HomeScreen() {
     refetch: refetchClasses,
   } = useQuery({
     queryKey: gymQueryKeys.classesByDate(selectedDate),
-    queryFn: () => fetchClassesByDate(selectedDate),
+    queryFn: () => fetchClassesByDate(selectedDate, timezone),
   });
   const {
     data: coachAvailability = [],
     error: coachAvailabilityError,
     refetch: refetchCoachAvailability,
   } = useQuery({
-    queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate),
-    queryFn: () => fetchCoachAvailabilityByDate(selectedDate),
+    queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate, timezone),
+    queryFn: () => fetchCoachAvailabilityByDate(selectedDate, timezone),
   });
   const {
     data: pendingPTRequests = [],
@@ -190,15 +190,15 @@ export default function HomeScreen() {
     keyboardBlurBehavior: 'restore' as const,
   }), []);
 
-  const refreshScheduleState = useCallback(async (classId?: string | null) => {
+  const refreshScheduleState = useCallback(async (classId?: number | null) => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: gymQueryKeys.classesByDate(selectedDate) }),
       classId ? queryClient.invalidateQueries({ queryKey: gymQueryKeys.roster(classId) }) : Promise.resolve(),
       queryClient.invalidateQueries({ queryKey: gymQueryKeys.clients }),
-      queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate) }),
+      queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate, timezone) }),
       queryClient.invalidateQueries({ queryKey: gymQueryKeys.ptRequests }),
     ]);
-  }, [queryClient, selectedDate]);
+  }, [queryClient, selectedDate, timezone]);
 
   useEffect(() => {
     if (clientsError) Alert.alert('Error fetching clients', clientsError.message);
@@ -231,7 +231,7 @@ export default function HomeScreen() {
   );
 
   const ptRequestResponseMutation = useMutation({
-    mutationFn: ({ requestId, decision }: { requestId: string; decision: PTRequestDecision }) => (
+    mutationFn: ({ requestId, decision }: { requestId: number; decision: PTRequestDecision }) => (
       respondToPTRequest(requestId, decision)
     ),
     onSuccess: async (result) => {
@@ -261,8 +261,8 @@ export default function HomeScreen() {
     setRosterActionClientId(client.id);
 
     const { error } = await supabase.rpc('add_group_roster_check_in', {
-      p_class_id: parseInt(selectedGroupClass.id, 10),
-      p_client_id: parseInt(client.id, 10),
+      p_class_id: selectedGroupClass.id,
+      p_client_id: client.id,
     });
 
     setRosterActionClientId(null);
@@ -281,8 +281,8 @@ export default function HomeScreen() {
 
     setRosterActionClientId(rosterItem.clientId);
     const { error } = await supabase.rpc('add_group_roster_check_in', {
-      p_class_id: parseInt(selectedGroupClass.id, 10),
-      p_client_id: parseInt(rosterItem.clientId, 10),
+      p_class_id: selectedGroupClass.id,
+      p_client_id: rosterItem.clientId,
     });
     setRosterActionClientId(null);
 
@@ -303,7 +303,7 @@ export default function HomeScreen() {
     setCreatingRosterClient(true);
 
     const { error } = await supabase.rpc('create_client_and_group_check_in', {
-      p_class_id: parseInt(selectedGroupClass.id, 10),
+      p_class_id: selectedGroupClass.id,
       p_full_name: trimmedName,
     });
 
@@ -324,11 +324,6 @@ export default function HomeScreen() {
     return clients.filter(c => c.name.toLowerCase().includes(clientQuery.toLowerCase()));
   }, [clientQuery, selectedClient, clients]);
 
-  const filteredRoster = useMemo(() => {
-    if (!rosterSearchQuery) return rosterData;
-    return rosterData.filter(c => c.name.toLowerCase().includes(rosterSearchQuery.toLowerCase()));
-  }, [rosterSearchQuery, rosterData]);
-
   const rosteredClientIds = useMemo(() => new Set(rosterData.map((item) => item.clientId)), [rosterData]);
   const addWalkInName = addWalkInQuery.trim().replace(/\s+/g, ' ');
   const addWalkInNameLower = addWalkInName.toLowerCase();
@@ -346,7 +341,7 @@ export default function HomeScreen() {
   const canCreateRosterClient = addWalkInName.length > 1 && !hasExactClientMatch;
   const scheduleItems = useMemo<ScheduleItem[]>(() => {
     const scheduledItems = classes.map((session) => {
-      const sessionDateTime = getSessionDateTime(selectedDate, session.time);
+      const sessionDateTime = gymDateTime(selectedDate, session.time, timezone);
 
       return {
         ...session,
@@ -355,26 +350,29 @@ export default function HomeScreen() {
       };
     });
     const requestedItems = pendingPTRequests
-      .filter((request) => dayjs(request.startsAt).format('YYYY-MM-DD') === selectedDate)
-      .map((request): RequestedSlotItem => ({
-        kind: 'requested',
-        id: `request-${request.id}`,
-        time: dayjs(request.startsAt).format('h:mm A'),
-        sortTime: dayjs(request.startsAt).valueOf(),
-        request,
-      }));
+      .filter((request) => gymTime(request.startsAt, timezone).format('YYYY-MM-DD') === selectedDate)
+      .map((request): RequestedSlotItem => {
+        const requestStart = gymTime(request.startsAt, timezone);
+        return {
+          kind: 'requested',
+          id: `request-${request.id}`,
+          time: requestStart.format('h:mm A'),
+          sortTime: requestStart.valueOf(),
+          request,
+        };
+      });
     const occupiedSlotTimes = new Set([
-      ...scheduledItems.map((session) => dayjs(session.sortTime).format('HH:mm')),
-      ...requestedItems.map((request) => dayjs(request.sortTime).format('HH:mm')),
+      ...scheduledItems.map((session) => gymTime(session.sortTime, timezone).format('HH:mm')),
+      ...requestedItems.map((request) => gymTime(request.sortTime, timezone).format('HH:mm')),
     ]);
     const publishedAvailabilityByTime = new Map(
-      coachAvailability.map((slot) => [dayjs(slot.startsAt).format('HH:mm'), slot])
+      coachAvailability.map((slot) => [gymTime(slot.startsAt, timezone).format('HH:mm'), slot])
     );
     const availableItems: AvailableSlotItem[] = [];
 
     for (let hour = AVAILABLE_SLOT_START_HOUR; hour <= AVAILABLE_SLOT_END_HOUR; hour += 1) {
-      const slotDateTime = dayjs(selectedDate).hour(hour).minute(0).second(0).millisecond(0);
-      const slotKey = slotDateTime.format('HH:mm');
+      const slotKey = `${String(hour).padStart(2, '0')}:00`;
+      const slotDateTime = gymDateTime(selectedDate, `${slotKey}:00`, timezone);
 
       if (!occupiedSlotTimes.has(slotKey)) {
         const publishedSlot = publishedAvailabilityByTime.get(slotKey);
@@ -391,7 +389,7 @@ export default function HomeScreen() {
     }
 
     return [...scheduledItems, ...requestedItems, ...availableItems].sort((a, b) => a.sortTime - b.sortTime);
-  }, [classes, coachAvailability, pendingPTRequests, selectedDate]);
+  }, [classes, coachAvailability, pendingPTRequests, selectedDate, timezone]);
 
   const handleSelectedDateChange = (date: string) => {
     setSelectedDate(date);
@@ -404,7 +402,6 @@ export default function HomeScreen() {
 
     if (session.type === 'Group') {
       setSelectedGroupClass(session);
-      setRosterSearchQuery('');
       setAddWalkInQuery('');
       rosterSheetRef.current?.present();
     } else if (isCheckedIn) {
@@ -428,8 +425,8 @@ export default function HomeScreen() {
         style: 'destructive',
         onPress: async () => {
           const { data: success, error } = await supabase.rpc('undo_check_in', {
-            p_class_id: parseInt(selectedGroupClass.id, 10),
-            p_client_id: parseInt(rosterItem.clientId, 10),
+            p_class_id: selectedGroupClass.id,
+            p_client_id: rosterItem.clientId,
           });
 
           if (error) {
@@ -451,8 +448,8 @@ export default function HomeScreen() {
     }));
 
     const { data: success, error } = await supabase.rpc('process_check_in', {
-      p_class_id: parseInt(session.id),
-      p_client_id: parseInt(session.clientId)
+      p_class_id: session.id,
+      p_client_id: session.clientId,
     });
 
     if (error) {
@@ -489,8 +486,8 @@ export default function HomeScreen() {
           }));
 
           const { data: success, error } = await supabase.rpc('undo_check_in', {
-            p_class_id: parseInt(session.id),
-            p_client_id: parseInt(session.clientId!),
+            p_class_id: session.id,
+            p_client_id: session.clientId!,
           });
 
           if (error) {
@@ -522,17 +519,18 @@ export default function HomeScreen() {
     setClientQuery('');
     setSelectedClient(null);
     setShowTimePicker(false);
-    setSessionTime(getDefaultPTSessionTime(selectedDate, classes));
+    setSessionTime(getDefaultPTSessionTime(selectedDate, classes, timezone));
     editSheetRef.current?.present();
   };
 
   const handleAvailableSlotPress = (slot: AvailableSlotItem) => {
+    const slotInGym = gymTime(slot.dateTime, timezone);
     setEditingSession(null);
     setSelectedAvailabilityId(slot.availabilityId);
     setClientQuery('');
     setSelectedClient(null);
     setShowTimePicker(false);
-    setSessionTime(dayjs(slot.dateTime).toDate());
+    setSessionTime(wallClockToPickerDate(slotInGym.hour(), slotInGym.minute()));
     editSheetRef.current?.present();
   };
 
@@ -553,7 +551,7 @@ export default function HomeScreen() {
           onPress: async () => {
             try {
               await removeCoachAvailability(slot.availabilityId!);
-              await queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate) });
+              await queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate, timezone) });
             } catch (error) {
               Alert.alert('Availability Not Removed', error instanceof Error ? error.message : 'Please try again.');
             }
@@ -571,7 +569,7 @@ export default function HomeScreen() {
           try {
             const startsAt = dayjs(slot.dateTime);
             await publishCoachAvailability(session.user.id, startsAt.toISOString(), startsAt.add(1, 'hour').toISOString());
-            await queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate) });
+            await queryClient.invalidateQueries({ queryKey: gymQueryKeys.coachAvailabilityByDate(selectedDate, timezone) });
           } catch (error) {
             Alert.alert('Availability Not Published', error instanceof Error ? error.message : 'Please try again.');
           }
@@ -590,12 +588,13 @@ export default function HomeScreen() {
   const handleLongPressEdit = (session: SessionType) => {
     if (session.type !== 'Personal Training') return;
 
+    const sessionInGym = gymDateTime(selectedDate, session.time, timezone);
     setEditingSession(session);
     setSelectedAvailabilityId(null);
     setClientQuery(session.title);
     const clientMatch = clients.find(c => c.id === session.clientId);
     setSelectedClient(clientMatch ?? null);
-    setSessionTime(getSessionDateTime(selectedDate, session.time).toDate());
+    setSessionTime(wallClockToPickerDate(sessionInGym.hour(), sessionInGym.minute()));
     editSheetRef.current?.present();
   };
 
@@ -607,7 +606,7 @@ export default function HomeScreen() {
       return Alert.alert('Client Required', 'Please select a PT client.');
     }
 
-    const timeString = dayjs(sessionTime).format('HH:mm:ss');
+    const timeString = formatPickerWallClock(sessionTime, 'HH:mm:ss');
 
     const classData = {
       title: 'PT Session',
@@ -635,7 +634,7 @@ export default function HomeScreen() {
       const rows = (attendanceRows ?? []) as AttendanceRow[];
       const hasClientBooking = rows.some((row) => !!row.booking_id);
       const hasCheckedInAttendance = rows.some((row) => !!row.checked_in_at);
-      const existingPTClientId = rows[0]?.client_id?.toString();
+      const existingPTClientId = rows[0]?.client_id;
 
       if (hasClientBooking) {
         return Alert.alert('Client Booking Locked', 'Cancel the member booking before changing this PT session.');
@@ -697,7 +696,7 @@ export default function HomeScreen() {
         style: "destructive",
         onPress: async () => {
           const { data: success, error } = await supabase.rpc('cancel_session', {
-            p_class_id: parseInt(session.id),
+            p_class_id: session.id,
           });
 
           if (error || !success) Alert.alert("Cancel Failed", "Could not cancel this session. Please try again.");
@@ -947,7 +946,7 @@ export default function HomeScreen() {
         <View style={[styles.divider, { backgroundColor: theme.backgroundElement }]} />
 
         <View style={styles.listContainer}>
-          <ThemedText style={styles.listHeader}>{dayjs(selectedDate).format('dddd, MMMM D')}</ThemedText>
+          <ThemedText style={styles.listHeader}>{gymDate(selectedDate, timezone).format('dddd, MMMM D')}</ThemedText>
           <FlatList
             data={loading ? [] : scheduleItems}
             keyExtractor={(item) => `${item.kind}-${item.id}`}
@@ -992,7 +991,7 @@ export default function HomeScreen() {
           {filteredClients.length > 0 && (
             <View style={[styles.autocompleteContainer, { backgroundColor: theme.surface, borderColor: theme.backgroundElement }]}>
               <BottomSheetFlatList
-                data={filteredClients} keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled"
+                data={filteredClients} keyExtractor={(item) => item.id.toString()} keyboardShouldPersistTaps="handled"
                 renderItem={({ item }) => (
                   <TouchableOpacity style={[styles.autocompleteItem, { borderBottomColor: theme.backgroundElement }]} onPress={() => { setSelectedClient(item); setClientQuery(item.name); Keyboard.dismiss(); }}>
                     <ThemedText style={{ fontSize: 15 }}>{item.name}</ThemedText>
@@ -1004,10 +1003,10 @@ export default function HomeScreen() {
 
           <ThemedText themeColor="textSecondary" style={styles.inputLabel}>Session Time</ThemedText>
           <TouchableOpacity style={[styles.timeSelectorButton, { borderColor: theme.surface, backgroundColor: theme.background }]} onPress={() => setShowTimePicker(true)}>
-            <ThemedText style={{ fontSize: 15 }}>{dayjs(sessionTime).format('h:mm A')}</ThemedText>
+            <ThemedText style={{ fontSize: 15 }}>{formatPickerWallClock(sessionTime, 'h:mm A')}</ThemedText>
           </TouchableOpacity>
           {showTimePicker && (
-            <DateTimePicker value={sessionTime} mode="time" display="spinner" minuteInterval={30} onChange={(e, date) => { if (Platform.OS === 'android') setShowTimePicker(false); if (date) setSessionTime(date); }} textColor={theme.text} />
+            <DateTimePicker value={sessionTime} mode="time" display="spinner" minuteInterval={30} onChange={(_e, date) => { if (Platform.OS === 'android') setShowTimePicker(false); if (date) setSessionTime(date); }} textColor={theme.text} />
           )}
 
           <View style={[styles.actionRow, { marginTop: showTimePicker ? Spacing.two : Spacing.four }]}>
@@ -1039,7 +1038,7 @@ export default function HomeScreen() {
             <View style={[styles.autocompleteContainer, { backgroundColor: theme.surface, borderColor: theme.backgroundElement }]}>
               <BottomSheetFlatList
                 data={rosterClientMatches}
-                keyExtractor={(item) => item.id}
+                keyExtractor={(item) => item.id.toString()}
                 keyboardShouldPersistTaps="handled"
                 renderItem={({ item }) => (
                   <TouchableOpacity
@@ -1091,8 +1090,8 @@ export default function HomeScreen() {
 
           <View style={styles.rosterListFrame}>
             <BottomSheetFlatList
-              data={rosterLoading && rosterData.length === 0 ? [] : filteredRoster}
-              keyExtractor={item => item.id}
+              data={rosterLoading && rosterData.length === 0 ? [] : rosterData}
+              keyExtractor={item => item.id.toString()}
               contentContainerStyle={{ paddingBottom: Spacing.six }}
               ListEmptyComponent={
                 rosterLoading ? (

@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import { Href, router } from 'expo-router';
+import { router } from 'expo-router';
 import { useEffect } from 'react';
 
 import { supabase } from '@/utils/supabase';
@@ -19,8 +19,20 @@ Notifications.setNotificationHandler({
 
 const openNotificationDestination = (notification: Notifications.Notification) => {
   const url = notification.request.content.data?.url;
-  if (typeof url === 'string' && url.startsWith('/')) {
-    router.push(url as Href);
+  if (typeof url !== 'string') return;
+
+  const [pathname, queryString] = url.split('?');
+  const requestId = queryString
+    ? new URLSearchParams(queryString).get('requestId') ?? undefined
+    : undefined;
+
+  if (pathname === '/requests') {
+    router.push(requestId ? { pathname: '/requests', params: { requestId } } : '/requests');
+    return;
+  }
+
+  if (pathname === '/bookings') {
+    router.push('/bookings');
   }
 };
 

@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 
 import { gymQueryKeys } from '@/lib/gym-queries';
 import { clientQueryKeys } from '@/lib/client-queries';
-import { supabase } from '../../utils/supabase';
+import { supabase } from '@/utils/supabase';
 
 const REALTIME_TABLES = ['clients', 'client_packages', 'classes', 'attendance', 'packages', 'bookings', 'coach_availability', 'pt_booking_requests'] as const;
 

@@ -1,5 +1,19 @@
-import dayjs from 'dayjs';
-
+import {
+  addGymDays,
+  DEFAULT_GYM_TIMEZONE,
+  getGymDateRangeIso,
+  gymDateTime,
+} from '@/lib/date-time';
+import {
+  ensureClassesGeneratedForDate,
+  ensureExpiredPTRequestsFinalized,
+} from '@/lib/maintenance-rpcs';
+import {
+  normalizeClientPackageRow,
+  normalizePackageRow,
+  RawClientPackageRow,
+  unwrapRelation,
+} from '@/lib/supabase-helpers';
 import {
   ClientPackageRow,
   isFirstClassFreePackage,
@@ -9,8 +23,8 @@ import {
   ServiceSummary,
   sortClientPackages,
   summarizePackagesByService,
-} from '../../utils/gym-logic';
-import { supabase } from '../../utils/supabase';
+} from '@/utils/gym-logic';
+import { supabase } from '@/utils/supabase';
 
 export type ClientRecord = {
   id: number;
@@ -25,9 +39,9 @@ export type ClientRecord = {
 };
 
 export type ClientClassHistoryRecord = {
-  id: string;
-  classId: string;
-  clientPackageId: string;
+  id: number;
+  classId: number;
+  clientPackageId: number | null;
   title: string;
   classType: string;
   scheduledDate: string;
@@ -37,32 +51,32 @@ export type ClientClassHistoryRecord = {
 };
 
 export type ClientOption = {
-  id: string;
+  id: number;
   name: string;
   groupStatusLabel: string;
   groupStatusTone: 'ok' | 'attention' | 'last';
 };
 
 export type SessionType = {
-  id: string;
+  id: number;
   time: string;
   title: string;
   type: string;
-  clientId?: string;
+  clientId?: number;
   checkedIn?: boolean;
 };
 
 export type CoachAvailabilitySlot = {
-  id: string;
+  id: number;
   startsAt: string;
   endsAt: string;
 };
 
 export type AdminPTRequest = {
-  id: string;
-  clientId: string;
+  id: number;
+  clientId: number;
   clientName: string;
-  availabilitySlotId: string;
+  availabilitySlotId: number;
   startsAt: string;
   endsAt: string;
   coachName: string;
@@ -74,17 +88,27 @@ export type AdminPTRequest = {
 export type PTRequestDecision = 'accepted' | 'declined';
 
 export type RosterItem = {
-  id: string;
-  clientId: string;
+  id: number;
+  clientId: number;
   name: string;
   checkedIn: boolean;
-  clientPackageId: string | null;
+  clientPackageId: number | null;
   remainingAfter: number | null;
   isUnlimited: boolean;
   status: RosterStatus;
 };
 
 export type RosterStatus = 'reserved' | 'checked_in' | 'last_class' | 'first_class' | 'no_active_package' | 'already_checked_in';
+
+type RawClientRow = {
+  id: number;
+  first_name: string;
+  last_name: string;
+  phone: string | null;
+  instagram_handle: string | null;
+  email?: string | null;
+  client_packages?: RawClientPackageRow[] | null;
+};
 
 const SERVICE_ORDER = [SERVICE_TYPES.GROUP, SERVICE_TYPES.PERSONAL_TRAINING];
 
@@ -95,19 +119,24 @@ export const gymQueryKeys = {
   classes: ['gym', 'classes'] as const,
   classesByDate: (date: string) => ['gym', 'classes', date] as const,
   clientClassHistories: ['gym', 'client-class-history'] as const,
-  clientClassHistory: (clientId: string | number | null | undefined) => ['gym', 'client-class-history', clientId?.toString() ?? 'none'] as const,
+  clientClassHistory: (clientId: number | null | undefined) => ['gym', 'client-class-history', clientId ?? 'none'] as const,
   rosters: ['gym', 'rosters'] as const,
-  roster: (classId: string | null | undefined) => ['gym', 'rosters', classId ?? 'none'] as const,
+  roster: (classId: number | null | undefined) => ['gym', 'rosters', classId ?? 'none'] as const,
   coachAvailability: ['gym', 'coach-availability'] as const,
-  coachAvailabilityByDate: (date: string) => ['gym', 'coach-availability', date] as const,
+  coachAvailabilityByDate: (date: string, timezone: string = DEFAULT_GYM_TIMEZONE) => ['gym', 'coach-availability', date, timezone] as const,
   ptRequests: ['gym', 'pt-requests'] as const,
 };
 
-export function decorateClient(client: any): ClientRecord {
-  const ledger = sortClientPackages((client.client_packages || []) as ClientPackageRow[]);
+export function decorateClient(client: RawClientRow): ClientRecord {
+  const ledger = sortClientPackages((client.client_packages ?? []).map(normalizeClientPackageRow));
 
   return {
-    ...client,
+    id: client.id,
+    first_name: client.first_name,
+    last_name: client.last_name,
+    phone: client.phone,
+    instagram_handle: client.instagram_handle,
+    email: client.email,
     name: `${client.first_name} ${client.last_name}`.trim(),
     client_packages: ledger,
     packageSummaries: SERVICE_ORDER.map((serviceType) => summarizePackagesByService(ledger, serviceType)),
@@ -144,7 +173,7 @@ export function toClientOption(client: ClientRecord): ClientOption {
   const groupPreview = getGroupRosterPreview(client);
 
   return {
-    id: client.id.toString(),
+    id: client.id,
     name: client.name,
     ...groupPreview,
   };
@@ -166,7 +195,10 @@ export async function fetchClients(): Promise<ClientRecord[]> {
   return (data ?? []).map(decorateClient);
 }
 
-export async function fetchClientClassHistory(clientId: string | number): Promise<ClientClassHistoryRecord[]> {
+export async function fetchClientClassHistory(
+  clientId: number,
+  timezone: string = DEFAULT_GYM_TIMEZONE
+): Promise<ClientClassHistoryRecord[]> {
   const { data, error } = await supabase
     .from('attendance')
     .select(`
@@ -186,14 +218,14 @@ export async function fetchClientClassHistory(clientId: string | number): Promis
 
   return (data ?? [])
     .map((attendanceRow) => {
-      const classData = Array.isArray(attendanceRow.classes) ? attendanceRow.classes[0] : attendanceRow.classes;
-      const clientPackageData = Array.isArray(attendanceRow.client_packages) ? attendanceRow.client_packages[0] : attendanceRow.client_packages;
-      const packageData = Array.isArray(clientPackageData?.packages) ? clientPackageData?.packages[0] : clientPackageData?.packages;
+      const classData = unwrapRelation(attendanceRow.classes);
+      const clientPackageData = unwrapRelation(attendanceRow.client_packages);
+      const packageData = unwrapRelation(clientPackageData?.packages);
 
       return {
-        id: attendanceRow.id.toString(),
-        classId: attendanceRow.class_id.toString(),
-        clientPackageId: attendanceRow.client_package_id!.toString(),
+        id: attendanceRow.id,
+        classId: attendanceRow.class_id,
+        clientPackageId: attendanceRow.client_package_id,
         title: classData?.title ?? 'Class',
         classType: classData?.class_type ?? 'Class',
         scheduledDate: classData?.scheduled_date ?? '',
@@ -203,8 +235,8 @@ export async function fetchClientClassHistory(clientId: string | number): Promis
       };
     })
     .sort((a, b) => {
-      const aTime = dayjs(`${a.scheduledDate}T${a.startTime}`).valueOf();
-      const bTime = dayjs(`${b.scheduledDate}T${b.startTime}`).valueOf();
+      const aTime = gymDateTime(a.scheduledDate, a.startTime, timezone).valueOf();
+      const bTime = gymDateTime(b.scheduledDate, b.startTime, timezone).valueOf();
 
       return bTime - aTime;
     });
@@ -218,18 +250,14 @@ export async function fetchPackages(): Promise<PackageRow[]> {
     .order('id', { ascending: true });
 
   if (error) throw error;
-  return (data ?? []) as PackageRow[];
+  return (data ?? []).map(normalizePackageRow);
 }
 
-export async function fetchClassesByDate(selectedDate: string): Promise<SessionType[]> {
-  const { error: templateError } = await supabase.rpc('generate_classes_from_templates', {
-    p_start_date: dayjs(selectedDate).subtract(14, 'day').format('YYYY-MM-DD'),
-    p_end_date: dayjs(selectedDate).add(14, 'day').format('YYYY-MM-DD'),
-  });
-
-  if (templateError) {
-    console.error('Template Schedule Error:', templateError.message);
-  }
+export async function fetchClassesByDate(
+  selectedDate: string,
+  timezone: string = DEFAULT_GYM_TIMEZONE
+): Promise<SessionType[]> {
+  await ensureClassesGeneratedForDate(selectedDate);
 
   const { data, error } = await supabase
     .from('classes')
@@ -252,34 +280,40 @@ export async function fetchClassesByDate(selectedDate: string): Promise<SessionT
 
   return (data ?? []).map((session) => {
     const isPT = session.class_type === 'Personal Training';
-    const firstAttendee = session.attendance?.[0]?.clients as any;
+    const firstAttendee = unwrapRelation(session.attendance?.[0]?.clients);
 
     return {
-      id: session.id.toString(),
-      time: dayjs(`${selectedDate}T${session.start_time}`).format('h:mm A'),
+      id: session.id,
+      time: gymDateTime(selectedDate, session.start_time, timezone).format('h:mm A'),
       title: isPT && firstAttendee ? `${firstAttendee.first_name} ${firstAttendee.last_name}` : session.title,
       type: session.class_type,
-      clientId: firstAttendee?.id?.toString(),
+      clientId: firstAttendee?.id,
       checkedIn: !!session.attendance?.[0]?.checked_in_at,
     };
   });
 }
 
-export async function fetchCoachAvailabilityByDate(selectedDate: string): Promise<CoachAvailabilitySlot[]> {
-  const startAt = dayjs(selectedDate).startOf('day');
-  const endAt = startAt.add(1, 'day');
+export async function fetchCoachAvailabilityByDate(
+  selectedDate: string,
+  timezone: string = DEFAULT_GYM_TIMEZONE
+): Promise<CoachAvailabilitySlot[]> {
+  const { startAt, endAt } = getGymDateRangeIso(
+    selectedDate,
+    addGymDays(selectedDate, 1),
+    timezone
+  );
   const { data, error } = await supabase
     .from('coach_availability')
     .select('id, starts_at, ends_at')
     .eq('status', 'available')
-    .gte('starts_at', startAt.toISOString())
-    .lt('starts_at', endAt.toISOString())
+    .gte('starts_at', startAt)
+    .lt('starts_at', endAt)
     .order('starts_at', { ascending: true });
 
   if (error) throw error;
 
   return (data ?? []).map((slot) => ({
-    id: slot.id.toString(),
+    id: slot.id,
     startsAt: slot.starts_at,
     endsAt: slot.ends_at,
   }));
@@ -300,7 +334,7 @@ export async function publishCoachAvailability(
   if (error) throw error;
 }
 
-export async function removeCoachAvailability(slotId: string): Promise<void> {
+export async function removeCoachAvailability(slotId: number): Promise<void> {
   const { error } = await supabase
     .from('coach_availability')
     .delete()
@@ -311,8 +345,7 @@ export async function removeCoachAvailability(slotId: string): Promise<void> {
 }
 
 export async function fetchPendingPTRequests(): Promise<AdminPTRequest[]> {
-  const { error: finalizeError } = await supabase.rpc('finalize_expired_pt_requests');
-  if (finalizeError) throw finalizeError;
+  await ensureExpiredPTRequestsFinalized();
 
   const { data, error } = await supabase
     .from('pt_booking_requests')
@@ -334,12 +367,12 @@ export async function fetchPendingPTRequests(): Promise<AdminPTRequest[]> {
   if (error) throw error;
 
   return (data ?? []).map((row) => {
-    const clientData = Array.isArray(row.clients) ? row.clients[0] : row.clients;
+    const clientData = unwrapRelation(row.clients);
     return {
-      id: row.id.toString(),
-      clientId: row.client_id.toString(),
+      id: row.id,
+      clientId: row.client_id,
       clientName: `${clientData?.first_name ?? ''} ${clientData?.last_name ?? ''}`.trim() || 'Client',
-      availabilitySlotId: row.availability_slot_id.toString(),
+      availabilitySlotId: row.availability_slot_id,
       startsAt: row.starts_at,
       endsAt: row.ends_at,
       coachName: row.coach_name,
@@ -351,28 +384,28 @@ export async function fetchPendingPTRequests(): Promise<AdminPTRequest[]> {
 }
 
 export async function respondToPTRequest(
-  requestId: string,
+  requestId: number,
   decision: PTRequestDecision
-): Promise<{ requestId: string; status: AdminPTRequest['status']; bookingId: string | null; creditRefunded: boolean }> {
+): Promise<{ requestId: number; status: AdminPTRequest['status']; bookingId: number | null; creditRefunded: boolean }> {
   const { data, error } = await supabase.rpc('respond_to_pt_request', {
-    p_request_id: Number(requestId),
+    p_request_id: requestId,
     p_decision: decision,
   });
 
   if (error) throw error;
 
-  const row = Array.isArray(data) ? data[0] : data;
+  const row = unwrapRelation(data);
   if (!row) throw new Error('The personal training request could not be updated.');
 
   return {
-    requestId: row.request_id.toString(),
+    requestId: row.request_id,
     status: row.request_status as AdminPTRequest['status'],
-    bookingId: row.booking_id?.toString() ?? null,
+    bookingId: row.booking_id ?? null,
     creditRefunded: row.credit_refunded,
   };
 }
 
-export async function fetchRoster(classId: string): Promise<RosterItem[]> {
+export async function fetchRoster(classId: number): Promise<RosterItem[]> {
   const { data, error } = await supabase
     .from('attendance')
     .select(`
@@ -393,11 +426,11 @@ export async function fetchRoster(classId: string): Promise<RosterItem[]> {
   if (error) throw error;
 
   return (data ?? []).map((attendanceRow) => {
-    const clientData = attendanceRow.clients as any;
-    const clientPackageData = attendanceRow.client_packages as any;
-    const clientPackage = Array.isArray(clientPackageData) ? clientPackageData[0] : clientPackageData;
+    const clientData = unwrapRelation(attendanceRow.clients);
+    const clientPackage = unwrapRelation(attendanceRow.client_packages);
+    const packageData = unwrapRelation(clientPackage?.packages);
     const remainingAfter = typeof clientPackage?.classes_remaining === 'number' ? clientPackage.classes_remaining : null;
-    const isUnlimited = isUnlimitedPackage(clientPackage?.packages);
+    const isUnlimited = isUnlimitedPackage(packageData);
     const checkedIn = !!attendanceRow.checked_in_at;
     let status: RosterStatus = attendanceRow.booking_id && !checkedIn
       ? 'reserved'
@@ -405,18 +438,18 @@ export async function fetchRoster(classId: string): Promise<RosterItem[]> {
         ? 'checked_in'
         : 'no_active_package';
 
-    if (checkedIn && isFirstClassFreePackage(clientPackage?.packages)) {
+    if (checkedIn && isFirstClassFreePackage(packageData)) {
       status = 'first_class';
     } else if (checkedIn && !isUnlimited && remainingAfter === 0) {
       status = 'last_class';
     }
 
     return {
-      id: attendanceRow.id.toString(),
-      clientId: attendanceRow.client_id.toString(),
-      name: `${clientData.first_name} ${clientData.last_name}`.trim(),
+      id: attendanceRow.id,
+      clientId: attendanceRow.client_id,
+      name: `${clientData?.first_name ?? ''} ${clientData?.last_name ?? ''}`.trim() || 'Client',
       checkedIn,
-      clientPackageId: attendanceRow.client_package_id?.toString() ?? null,
+      clientPackageId: attendanceRow.client_package_id ?? null,
       remainingAfter,
       isUnlimited,
       status,

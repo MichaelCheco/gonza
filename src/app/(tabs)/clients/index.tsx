@@ -1,7 +1,9 @@
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useGymTimezone } from '@/hooks/use-gym-timezone';
 import { useTheme } from '@/hooks/use-theme';
+import { gymDate, gymTodayDate } from '@/lib/date-time';
 import {
   calculateExpirationDateFromPackage,
   ClientPackageRow,
@@ -17,9 +19,8 @@ import {
   ServiceSummary,
 } from '@/utils/gym-logic';
 import { BottomSheetBackdrop, BottomSheetModal, BottomSheetScrollView, BottomSheetTextInput } from '@gorhom/bottom-sheet';
-import dayjs from 'dayjs';
 import * as Clipboard from 'expo-clipboard';
-import { type Href, useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { AppSymbol } from '@/components/app-symbol';
 import { ClientRecord, fetchClients, fetchPackages, gymQueryKeys } from '@/lib/gym-queries';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -64,6 +65,7 @@ const getClientInitials = (name: string) => {
 
 export default function ClientsScreen() {
   const theme = useTheme();
+  const timezone = useGymTimezone();
   const queryClient = useQueryClient();
   const router = useRouter();
 
@@ -71,7 +73,6 @@ export default function ClientsScreen() {
   const [activeFilter, setActiveFilter] = useState<ClientFilter>('all');
 
   const [editingClientId, setEditingClientId] = useState<number | null>(null);
-  const [selectedPackageId, setSelectedPackageId] = useState<number | null>(null);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -123,14 +124,12 @@ export default function ClientsScreen() {
 
   useEffect(() => {
     if (clientsError) {
-      console.error('Clients Fetch Error:', clientsError);
       Alert.alert('Clients Error', clientsError.message);
     }
   }, [clientsError]);
 
   useEffect(() => {
     if (packagesError) {
-      console.error('Packages Fetch Error:', packagesError);
       Alert.alert('Packages Error', packagesError.message);
     }
   }, [packagesError]);
@@ -202,9 +201,6 @@ export default function ClientsScreen() {
     }));
   }, [availablePackages]);
 
-  const selectedPackage = useMemo(() => {
-    return availablePackages.find((pkg) => pkg.id === selectedPackageId) ?? availablePackages[0] ?? null;
-  }, [availablePackages, selectedPackageId]);
   const unpaidClientPackages = useMemo(() => {
     return editingClient?.client_packages.filter(isClientPackageUnpaid) ?? [];
   }, [editingClient]);
@@ -217,14 +213,14 @@ export default function ClientsScreen() {
   };
 
   const buildClientPackageInsert = (clientId: number, pkg: PackageRow) => {
-    const startDate = dayjs().format('YYYY-MM-DD');
+    const startDate = gymTodayDate(timezone);
 
     return {
       client_id: clientId,
       package_id: pkg.id,
       classes_remaining: isUnlimitedPackage(pkg) ? null : pkg.total_classes,
       start_date: startDate,
-      expiration_date: calculateExpirationDateFromPackage(pkg, startDate),
+      expiration_date: calculateExpirationDateFromPackage(pkg, startDate, timezone),
       payment_status: isFirstClassFreePackage(pkg) ? 'paid' : 'unpaid',
     };
   };
@@ -240,7 +236,6 @@ export default function ClientsScreen() {
     setAdjustedCredits('');
     setSavingPackageActionId(null);
     setAddingPackageId(null);
-    setSelectedPackageId(packages[0]?.id ?? null);
     bottomSheetModalRef.current?.present();
   };
 
@@ -255,7 +250,6 @@ export default function ClientsScreen() {
     setAdjustedCredits('');
     setSavingPackageActionId(null);
     setAddingPackageId(null);
-    setSelectedPackageId(packages[0]?.id ?? null);
     bottomSheetModalRef.current?.present();
   };
 
@@ -265,7 +259,7 @@ export default function ClientsScreen() {
     if (!editingClient) return;
 
     closeBottomSheet();
-    router.push(`/clients/${editingClient.id}` as Href);
+    router.push({ pathname: '/clients/[id]', params: { id: editingClient.id } });
   };
 
   const refreshClients = useCallback(async () => {
@@ -289,9 +283,8 @@ export default function ClientsScreen() {
     setPhoneCopied(true);
   };
 
-  const handleAddPackage = async (packageOverride?: PackageRow) => {
-    const packageToAdd = packageOverride ?? selectedPackage;
-    if (!editingClient || !packageToAdd) return;
+  const handleAddPackage = async (packageToAdd: PackageRow) => {
+    if (!editingClient) return;
     if (addingPackageId !== null) return;
 
     if (isIntroPromoPackage(packageToAdd) && hasClientReceivedIntroPromo(editingClient.client_packages, packageToAdd)) {
@@ -445,7 +438,6 @@ export default function ClientsScreen() {
 
     await refreshClients();
     setEditingClientId(newClient.id);
-    setSelectedPackageId(packages[0]?.id ?? null);
   };
 
   const getStatusPalette = (summary: ServiceSummary) => {
@@ -578,7 +570,7 @@ export default function ClientsScreen() {
   };
 
   const renderPackageHistoryRow = (clientPackage: ClientPackageRow) => {
-    const status = getClientPackageStatus(clientPackage);
+    const status = getClientPackageStatus(clientPackage, timezone);
     const pkg = clientPackage.packages;
     const isUnlimited = isUnlimitedPackage(pkg);
     const isUnpaid = isClientPackageUnpaid(clientPackage);
@@ -589,7 +581,7 @@ export default function ClientsScreen() {
     const isSaving = savingPackageActionId === clientPackage.id;
     const serviceLabel = pkg ? getServiceLabel(pkg.service_type) : 'Package';
     const expirationText = clientPackage.expiration_date
-      ? `Expires ${dayjs(clientPackage.expiration_date).format('MMM D, YYYY')}`
+      ? `Expires ${gymDate(clientPackage.expiration_date, timezone).format('MMM D, YYYY')}`
       : 'No expiration';
     const packageBalanceText = isUnlimited ? 'Unlimited classes' : `${clientPackage.classes_remaining ?? 0} left`;
 
@@ -729,7 +721,6 @@ export default function ClientsScreen() {
   };
 
   const renderPackageOption = (pkg: PackageRow) => {
-    const isSelected = !editingClient && selectedPackage?.id === pkg.id;
     const isAdding = addingPackageId === pkg.id;
     const classText = isUnlimitedPackage(pkg) ? 'Unlimited classes' : `${pkg.total_classes ?? 0} credits`;
     const expirationText = pkg.expires_in_weeks ? `${pkg.expires_in_weeks} weeks` : 'No expiration';
@@ -740,11 +731,11 @@ export default function ClientsScreen() {
         style={[
           styles.packageOption,
           {
-            backgroundColor: isSelected ? theme.backgroundSelected : theme.background,
-            borderColor: isSelected ? theme.controlSelected : theme.surface,
+            backgroundColor: theme.background,
+            borderColor: theme.surface,
           },
         ]}
-        onPress={() => editingClient ? handleAddPackage(pkg) : setSelectedPackageId(pkg.id)}
+        onPress={() => handleAddPackage(pkg)}
         activeOpacity={0.8}
         disabled={addingPackageId !== null}
       >
@@ -755,19 +746,13 @@ export default function ClientsScreen() {
           </ThemedText>
         </View>
 
-        {editingClient ? (
-          <View style={[styles.inlineAddButton, { backgroundColor: theme.controlSelected }]}>
-            {isAdding ? (
-              <ActivityIndicator size="small" color={theme.onControlSelected} />
-            ) : (
-              <AppSymbol name="plus" size={14} tintColor={theme.onControlSelected} weight="bold" />
-            )}
-          </View>
-        ) : (
-          <View style={[styles.radioMark, { borderColor: isSelected ? theme.controlSelected : theme.textSecondary }]}>
-            {isSelected && <View style={[styles.radioMarkInner, { backgroundColor: theme.controlSelected }]} />}
-          </View>
-        )}
+        <View style={[styles.inlineAddButton, { backgroundColor: theme.controlSelected }]}>
+          {isAdding ? (
+            <ActivityIndicator size="small" color={theme.onControlSelected} />
+          ) : (
+            <AppSymbol name="plus" size={14} tintColor={theme.onControlSelected} weight="bold" />
+          )}
+        </View>
       </TouchableOpacity>
     );
   };
@@ -1149,8 +1134,6 @@ const styles = StyleSheet.create({
   packageOptionTitle: { fontSize: 14, fontWeight: '900', marginBottom: 2 },
   packageOptionMeta: { fontSize: 12, fontWeight: '700' },
   inlineAddButton: { width: 34, height: 34, borderRadius: 17, justifyContent: 'center', alignItems: 'center' },
-  radioMark: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, justifyContent: 'center', alignItems: 'center' },
-  radioMarkInner: { width: 12, height: 12, borderRadius: 6 },
 
   unpaidActionStack: { gap: Spacing.two },
   unpaidActionRow: { minHeight: 62, borderWidth: 1, borderRadius: 8, padding: 10, flexDirection: 'row', alignItems: 'center', gap: Spacing.two },

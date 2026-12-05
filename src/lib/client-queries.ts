@@ -1,3 +1,9 @@
+import { getGymDateRangeIso } from '@/lib/date-time';
+import {
+  ensureExpiredPTRequestsFinalized,
+  ensurePastBookingsFinalized,
+} from '@/lib/maintenance-rpcs';
+import { normalizeClientPackageRow, unwrapRelation } from '@/lib/supabase-helpers';
 import {
   ClientPackageRow,
   SERVICE_TYPES,
@@ -5,21 +11,20 @@ import {
   sortClientPackages,
   summarizePackagesByService,
 } from '@/utils/gym-logic';
-import { getGymDateRangeIso } from '@/lib/date-time';
-import { supabase } from '../../utils/supabase';
+import { supabase } from '@/utils/supabase';
 
 export type SessionKind = 'group' | 'personal_training';
 
 export type BookableSession = {
   kind: SessionKind;
-  id: string;
+  id: number;
   title: string;
   serviceType: SessionKind;
   startsAt: string;
   endsAt: string;
   coachName: string;
   isBooked: boolean;
-  requestId: string | null;
+  requestId: number | null;
   requestStatus: PTRequestStatus | null;
 };
 
@@ -27,7 +32,7 @@ export type BookingStatus = 'booked' | 'attended' | 'no_show' | 'cancelled';
 export type PTRequestStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'expired';
 
 export type ClientBooking = {
-  id: string;
+  id: number;
   serviceType: SessionKind;
   sessionTitle: string;
   startsAt: string;
@@ -41,8 +46,8 @@ export type ClientBooking = {
 };
 
 export type ClientPTRequest = {
-  id: string;
-  availabilitySlotId: string;
+  id: number;
+  availabilitySlotId: number;
   sessionTitle: string;
   startsAt: string;
   endsAt: string;
@@ -80,21 +85,21 @@ export type ClientProfileUpdate = {
 };
 
 export type BookingMutationResult = {
-  bookingId: string | null;
-  requestId: string | null;
+  bookingId: number | null;
+  requestId: number | null;
   remainingAfter: number | null;
   isUnlimited: boolean;
   cancellationCutoffAt: string | null;
 };
 
 export type CancellationResult = {
-  bookingId: string;
+  bookingId: number;
   creditRefunded: boolean;
   cancellationStatus: string;
 };
 
 export type PTRequestWithdrawalResult = {
-  requestId: string;
+  requestId: number;
   requestStatus: PTRequestStatus;
   creditRefunded: boolean;
 };
@@ -144,16 +149,16 @@ export async function fetchBookableSchedule(
 
   if (error) throw error;
 
-  return (data ?? []).map((row: any) => ({
+  return (data ?? []).map((row) => ({
     kind: row.session_kind as SessionKind,
-    id: row.session_id.toString(),
+    id: row.session_id,
     title: row.title,
     serviceType: row.service_type as SessionKind,
     startsAt: row.starts_at,
     endsAt: row.ends_at,
     coachName: row.coach_name,
     isBooked: row.is_booked,
-    requestId: row.request_id?.toString() ?? null,
+    requestId: row.request_id ?? null,
     requestStatus: (row.request_status as PTRequestStatus | null) ?? null,
   }));
 }
@@ -195,7 +200,7 @@ export async function fetchClientProfile(clientId: number): Promise<ClientProfil
 
   if (error) throw error;
 
-  const clientPackages = sortClientPackages((data.client_packages ?? []) as unknown as ClientPackageRow[]);
+  const clientPackages = sortClientPackages((data.client_packages ?? []).map(normalizeClientPackageRow));
 
   return {
     id: data.id,
@@ -230,8 +235,7 @@ export async function updateClientProfile(clientId: number, update: ClientProfil
 }
 
 export async function fetchClientBookings(clientId: number): Promise<ClientBooking[]> {
-  const { error: finalizeError } = await supabase.rpc('finalize_my_past_bookings');
-  if (finalizeError) throw finalizeError;
+  await ensurePastBookingsFinalized(clientId);
 
   const { data, error } = await supabase
     .from('bookings')
@@ -254,7 +258,7 @@ export async function fetchClientBookings(clientId: number): Promise<ClientBooki
   if (error) throw error;
 
   return (data ?? []).map((row) => ({
-    id: row.id.toString(),
+    id: row.id,
     serviceType: row.service_type as SessionKind,
     sessionTitle: row.session_title,
     startsAt: row.starts_at,
@@ -269,8 +273,7 @@ export async function fetchClientBookings(clientId: number): Promise<ClientBooki
 }
 
 export async function fetchClientPTRequests(clientId: number): Promise<ClientPTRequest[]> {
-  const { error: finalizeError } = await supabase.rpc('finalize_expired_pt_requests');
-  if (finalizeError) throw finalizeError;
+  await ensureExpiredPTRequestsFinalized();
 
   const { data, error } = await supabase
     .from('pt_booking_requests')
@@ -295,8 +298,8 @@ export async function fetchClientPTRequests(clientId: number): Promise<ClientPTR
   if (error) throw error;
 
   return (data ?? []).map((row) => ({
-    id: row.id.toString(),
-    availabilitySlotId: row.availability_slot_id.toString(),
+    id: row.id,
+    availabilitySlotId: row.availability_slot_id,
     sessionTitle: row.session_title,
     startsAt: row.starts_at,
     endsAt: row.ends_at,
@@ -310,56 +313,73 @@ export async function fetchClientPTRequests(clientId: number): Promise<ClientPTR
   }));
 }
 
-export async function bookClientSession(kind: SessionKind, sessionId: string): Promise<BookingMutationResult> {
-  const rpcName = kind === 'group' ? 'book_my_group_class' : 'request_my_pt_slot';
-  const rpcParams = kind === 'group'
-    ? { p_class_id: Number(sessionId) }
-    : { p_availability_slot_id: Number(sessionId) };
-  const { data, error } = await supabase.rpc(rpcName, rpcParams);
+export async function bookClientSession(kind: SessionKind, sessionId: number): Promise<BookingMutationResult> {
+  if (kind === 'group') {
+    const { data, error } = await supabase.rpc('book_my_group_class', {
+      p_class_id: sessionId,
+    });
 
-  if (error) throw error;
+    if (error) throw error;
 
-  const row = Array.isArray(data) ? data[0] : data;
-  if (!row) throw new Error('The booking could not be completed.');
+    const row = unwrapRelation(data);
+    if (!row) throw new Error('The booking could not be completed.');
 
-  return {
-    bookingId: row.booking_id?.toString() ?? null,
-    requestId: row.request_id?.toString() ?? null,
-    remainingAfter: row.remaining_after,
-    isUnlimited: row.is_unlimited,
-    cancellationCutoffAt: row.cancellation_cutoff_at ?? null,
-  };
-}
+    return {
+      bookingId: row.booking_id,
+      requestId: null,
+      remainingAfter: row.remaining_after,
+      isUnlimited: row.is_unlimited,
+      cancellationCutoffAt: row.cancellation_cutoff_at,
+    };
+  }
 
-export async function withdrawPTRequest(requestId: string): Promise<PTRequestWithdrawalResult> {
-  const { data, error } = await supabase.rpc('withdraw_my_pt_request', {
-    p_request_id: Number(requestId),
+  const { data, error } = await supabase.rpc('request_my_pt_slot', {
+    p_availability_slot_id: sessionId,
   });
 
   if (error) throw error;
 
-  const row = Array.isArray(data) ? data[0] : data;
+  const row = unwrapRelation(data);
+  if (!row) throw new Error('The booking could not be completed.');
+
+  return {
+    bookingId: null,
+    requestId: row.request_id,
+    remainingAfter: row.remaining_after,
+    isUnlimited: row.is_unlimited,
+    cancellationCutoffAt: null,
+  };
+}
+
+export async function withdrawPTRequest(requestId: number): Promise<PTRequestWithdrawalResult> {
+  const { data, error } = await supabase.rpc('withdraw_my_pt_request', {
+    p_request_id: requestId,
+  });
+
+  if (error) throw error;
+
+  const row = unwrapRelation(data);
   if (!row) throw new Error('The personal training request could not be withdrawn.');
 
   return {
-    requestId: row.request_id.toString(),
+    requestId: row.request_id,
     requestStatus: row.request_status as PTRequestStatus,
     creditRefunded: row.credit_refunded,
   };
 }
 
-export async function cancelClientBooking(bookingId: string): Promise<CancellationResult> {
+export async function cancelClientBooking(bookingId: number): Promise<CancellationResult> {
   const { data, error } = await supabase.rpc('cancel_my_booking', {
-    p_booking_id: Number(bookingId),
+    p_booking_id: bookingId,
   });
 
   if (error) throw error;
 
-  const row = Array.isArray(data) ? data[0] : data;
+  const row = unwrapRelation(data);
   if (!row) throw new Error('The booking could not be cancelled.');
 
   return {
-    bookingId: row.booking_id.toString(),
+    bookingId: row.booking_id,
     creditRefunded: row.credit_refunded,
     cancellationStatus: row.cancellation_status,
   };

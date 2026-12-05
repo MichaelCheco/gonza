@@ -2,9 +2,10 @@ import { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import { MIN_PASSWORD_LENGTH, validateEmail, validateNewPassword } from '@/lib/auth-validation';
+import { resetMaintenanceRpcThrottles } from '@/lib/maintenance-rpcs';
 import { queryClient } from '@/lib/query-client';
 import { unregisterCurrentPushToken } from '@/lib/push-notifications';
-import { supabase } from '../../utils/supabase';
+import { supabase } from '@/utils/supabase';
 
 export type AuthStatus = 'loading' | 'signedOut' | 'checkingAccess' | 'authorized' | 'unauthorized';
 export type AppRole = 'admin' | 'client';
@@ -92,6 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const verifiedUserIdRef = useRef<string | null>(null);
 
   const clearProtectedState = useCallback(() => {
+    resetMaintenanceRpcThrottles();
     queryClient.clear();
     setRole(null);
     setClientId(null);
@@ -140,11 +142,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!mountedRef.current || accessCheckIdRef.current !== checkId) return;
 
-      const linkedClientId = typeof clientResult.data === 'number'
-        ? clientResult.data
-        : Number(clientResult.data);
+      const linkedClientId = clientResult.data;
 
-      if (!clientResult.error && Number.isFinite(linkedClientId) && linkedClientId > 0) {
+      if (!clientResult.error && typeof linkedClientId === 'number' && Number.isFinite(linkedClientId) && linkedClientId > 0) {
         verifiedUserIdRef.current = nextSession.user.id;
         setRole('client');
         setClientId(linkedClientId);

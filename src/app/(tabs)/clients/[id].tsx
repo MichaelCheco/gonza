@@ -2,11 +2,12 @@ import { AppSymbol } from '@/components/app-symbol';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useGymTimezone } from '@/hooks/use-gym-timezone';
 import { useTheme } from '@/hooks/use-theme';
+import { gymDateTime } from '@/lib/date-time';
 import { ClientClassHistoryRecord, fetchClientClassHistory, fetchClients, gymQueryKeys } from '@/lib/gym-queries';
 import { getServiceLabel, SERVICE_TYPES } from '@/utils/gym-logic';
 import { useQuery } from '@tanstack/react-query';
-import dayjs from 'dayjs';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ActivityIndicator, FlatList, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -46,9 +47,12 @@ const getHistoryServiceLabel = (record: ClientClassHistoryRecord) => {
 
 export default function ClientHistoryScreen() {
   const theme = useTheme();
+  const timezone = useGymTimezone();
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
-  const clientId = Array.isArray(params.id) ? params.id[0] : params.id;
+  const rawClientId = Array.isArray(params.id) ? params.id[0] : params.id;
+  const parsedClientId = rawClientId ? Number(rawClientId) : Number.NaN;
+  const clientId = Number.isInteger(parsedClientId) && parsedClientId > 0 ? parsedClientId : null;
 
   const {
     data: clients = [],
@@ -66,11 +70,11 @@ export default function ClientHistoryScreen() {
     refetch: refetchHistory,
   } = useQuery({
     queryKey: gymQueryKeys.clientClassHistory(clientId),
-    queryFn: () => fetchClientClassHistory(clientId!),
+    queryFn: () => fetchClientClassHistory(clientId!, timezone),
     enabled: !!clientId,
   });
 
-  const client = clients.find((item) => item.id.toString() === clientId) ?? null;
+  const client = clients.find((item) => item.id === clientId) ?? null;
   const loading = clientsLoading || historyLoading;
   const error = clientsError ?? historyError;
   const contactText = client
@@ -86,7 +90,7 @@ export default function ClientHistoryScreen() {
   };
 
   const renderHistoryItem = ({ item }: { item: ClientClassHistoryRecord }) => {
-    const classDateTime = dayjs(`${item.scheduledDate}T${item.startTime}`);
+    const classDateTime = gymDateTime(item.scheduledDate, item.startTime, timezone);
     const dateLabel = classDateTime.isValid() ? classDateTime.format('MMM D, YYYY') : 'Date unavailable';
     const timeLabel = classDateTime.isValid() ? classDateTime.format('h:mm A') : '';
     const serviceLabel = getHistoryServiceLabel(item);
@@ -201,7 +205,7 @@ export default function ClientHistoryScreen() {
       <SafeAreaView style={styles.safeArea}>
         <FlatList
           data={loading || error || !client ? [] : history}
-          keyExtractor={(item) => item.id}
+          keyExtractor={(item) => item.id.toString()}
           renderItem={renderHistoryItem}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={renderHeader}

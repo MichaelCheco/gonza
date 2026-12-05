@@ -1,4 +1,4 @@
-import dayjs from 'dayjs';
+import { dayjs, DEFAULT_GYM_TIMEZONE, gymTime, gymTodayDate } from '@/lib/date-time';
 
 export const SERVICE_TYPES = {
   GROUP: 'group',
@@ -93,21 +93,29 @@ export function isClientPackageUnpaid(clientPackage: Pick<ClientPackageRow, 'pay
 
 export function calculateExpirationDateFromPackage(
   pkg: Pick<PackageRow, 'expires_in_weeks'>,
-  startDate: string | Date = new Date()
+  startDate: string | Date = new Date(),
+  timezone: string = DEFAULT_GYM_TIMEZONE
 ): string | null {
   if (!pkg.expires_in_weeks) return null;
-  return dayjs(startDate).add(pkg.expires_in_weeks, 'week').format('YYYY-MM-DD');
+  if (typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    return dayjs.utc(`${startDate}T00:00:00.000Z`).add(pkg.expires_in_weeks, 'week').format('YYYY-MM-DD');
+  }
+
+  return gymTime(startDate, timezone).add(pkg.expires_in_weeks, 'week').format('YYYY-MM-DD');
 }
 
 export function getServiceLabel(serviceType: ServiceType): string {
   return serviceType === SERVICE_TYPES.PERSONAL_TRAINING ? 'PT' : 'Group';
 }
 
-export function getClientPackageStatus(clientPackage: Pick<ClientPackageRow, 'classes_remaining' | 'expiration_date' | 'payment_status' | 'packages'>): PackageStatus {
+export function getClientPackageStatus(
+  clientPackage: Pick<ClientPackageRow, 'classes_remaining' | 'expiration_date' | 'payment_status' | 'packages'>,
+  timezone: string = DEFAULT_GYM_TIMEZONE
+): PackageStatus {
   if (clientPackage.payment_status === 'voided') return { active: false, reason: 'Voided' };
   if (isClientPackageUnpaid(clientPackage)) return { active: false, reason: 'Unpaid Balance' };
 
-  if (clientPackage.expiration_date && dayjs().isAfter(dayjs(clientPackage.expiration_date).endOf('day'))) {
+  if (clientPackage.expiration_date && gymTodayDate(timezone) > clientPackage.expiration_date) {
     return { active: false, reason: 'Package Expired' };
   }
 
@@ -117,21 +125,25 @@ export function getClientPackageStatus(clientPackage: Pick<ClientPackageRow, 'cl
   return { active: true, reason: 'Good to go' };
 }
 
-export function isClientPackageUsable(clientPackage: Pick<ClientPackageRow, 'classes_remaining' | 'expiration_date' | 'payment_status' | 'packages'>): boolean {
-  return getClientPackageStatus(clientPackage).active;
+export function isClientPackageUsable(
+  clientPackage: Pick<ClientPackageRow, 'classes_remaining' | 'expiration_date' | 'payment_status' | 'packages'>,
+  timezone: string = DEFAULT_GYM_TIMEZONE
+): boolean {
+  return getClientPackageStatus(clientPackage, timezone).active;
 }
 
 export function summarizePackagesByService(
   clientPackages: ClientPackageRow[],
-  serviceType: ServiceType
+  serviceType: ServiceType,
+  timezone: string = DEFAULT_GYM_TIMEZONE
 ): ServiceSummary {
   const matchingPackages = clientPackages.filter((clientPackage) => (
     clientPackage.packages?.service_type === serviceType &&
     clientPackage.payment_status !== 'voided'
   ));
-  const activePackages = matchingPackages.filter(isClientPackageUsable);
+  const activePackages = matchingPackages.filter((clientPackage) => isClientPackageUsable(clientPackage, timezone));
   const unpaidCount = matchingPackages.filter(isClientPackageUnpaid).length;
-  const statusByPackage = matchingPackages.map(getClientPackageStatus);
+  const statusByPackage = matchingPackages.map((clientPackage) => getClientPackageStatus(clientPackage, timezone));
   const expiredCount = statusByPackage.filter((status) => status.reason === 'Package Expired').length;
   const outOfClassesCount = statusByPackage.filter((status) => status.reason === 'Out of Classes').length;
   const hasUnlimited = activePackages.some((clientPackage) => isUnlimitedPackage(clientPackage.packages));

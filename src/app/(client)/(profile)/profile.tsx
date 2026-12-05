@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,6 +14,7 @@ import { AppSymbol } from '@/components/app-symbol';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useGymTimezone } from '@/hooks/use-gym-timezone';
 import { useTheme } from '@/hooks/use-theme';
 import {
   ClientProfileUpdate,
@@ -22,6 +22,7 @@ import {
   fetchClientProfile,
   updateClientProfile,
 } from '@/lib/client-queries';
+import { gymDate } from '@/lib/date-time';
 import { useAuth } from '@/providers/auth-provider';
 import { getClientPackageStatus } from '@/utils/gym-logic';
 
@@ -37,6 +38,7 @@ const EMPTY_FORM: ClientProfileUpdate = {
 
 export default function ClientProfileScreen() {
   const theme = useTheme();
+  const timezone = useGymTimezone();
   const queryClient = useQueryClient();
   const { clientId, signOut } = useAuth();
   const [draft, setDraft] = useState<Partial<ClientProfileUpdate>>({});
@@ -64,9 +66,9 @@ export default function ClientProfileScreen() {
   const membership = useMemo(() => (
     profileQuery.data?.clientPackages.find((clientPackage) => (
       clientPackage.packages?.package_kind === 'membership'
-      && getClientPackageStatus(clientPackage).active
+      && getClientPackageStatus(clientPackage, timezone).active
     )) ?? null
-  ), [profileQuery.data]);
+  ), [profileQuery.data, timezone]);
 
   const saveMutation = useMutation({
     mutationFn: () => updateClientProfile(clientId!, form),
@@ -147,7 +149,7 @@ export default function ClientProfileScreen() {
   const profile = profileQuery.data;
   const membershipLabel = membership
     ? membership.expiration_date
-      ? `Active through ${dayjs(membership.expiration_date).format('MMM D, YYYY')}`
+      ? `Active through ${gymDate(membership.expiration_date, timezone).format('MMM D, YYYY')}`
       : 'Active membership'
     : 'No active membership';
   const groupBalance = profile.groupSummary.hasUnlimited

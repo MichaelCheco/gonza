@@ -24,6 +24,30 @@ type ExpoPushTicket = {
   details?: { error?: string };
 };
 
+const DEFAULT_GYM_TIMEZONE = 'America/Los_Angeles';
+
+const formatStartsAt = (startsAtIso: string, timezone: string) => {
+  const options: Intl.DateTimeFormatOptions = {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  };
+
+  try {
+    return new Date(startsAtIso).toLocaleString('en-US', {
+      ...options,
+      timeZone: timezone,
+    });
+  } catch {
+    return new Date(startsAtIso).toLocaleString('en-US', {
+      ...options,
+      timeZone: DEFAULT_GYM_TIMEZONE,
+    });
+  }
+};
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: { 'Content-Type': 'application/json' },
@@ -82,15 +106,19 @@ Deno.serve(async (request) => {
 
   if (!tokens?.length) return json({ skipped: true, reason: 'No registered devices' });
 
+  const { data: settingsData, error: settingsError } = await admin
+    .from('gym_settings')
+    .select('timezone')
+    .eq('id', true)
+    .maybeSingle();
+
+  if (settingsError) {
+    console.error('Could not load gym_settings timezone, falling back to default', settingsError);
+  }
+
+  const gymTimezone = settingsData?.timezone || DEFAULT_GYM_TIMEZONE;
   const clientName = `${clientData?.first_name ?? ''} ${clientData?.last_name ?? ''}`.trim() || 'A client';
-  const startsAt = new Date(requestData.starts_at).toLocaleString('en-US', {
-    timeZone: 'America/Los_Angeles',
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  const startsAt = formatStartsAt(requestData.starts_at, gymTimezone);
   const title = isNewRequest
     ? 'New PT booking request'
     : requestData.status === 'accepted' ? 'PT request accepted' : 'PT request declined';

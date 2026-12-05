@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Href, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   Alert,
@@ -22,7 +22,7 @@ import {
   fetchClientProfile,
   SessionKind,
 } from '@/lib/client-queries';
-import { dayjs, DEFAULT_GYM_TIMEZONE, gymDate, gymTime } from '@/lib/date-time';
+import { addGymDays, dayjs, DEFAULT_GYM_TIMEZONE, gymTime } from '@/lib/date-time';
 import { useAuth } from '@/providers/auth-provider';
 
 export default function ConfirmBookingScreen() {
@@ -32,7 +32,8 @@ export default function ConfirmBookingScreen() {
   const { clientId } = useAuth();
   const params = useLocalSearchParams<{ kind?: string; id?: string; date?: string }>();
   const kind = params.kind === 'personal_training' ? 'personal_training' : 'group';
-  const sessionId = typeof params.id === 'string' ? params.id : '';
+  const parsedSessionId = typeof params.id === 'string' ? Number(params.id) : Number.NaN;
+  const sessionId = Number.isInteger(parsedSessionId) && parsedSessionId > 0 ? parsedSessionId : null;
 
   const settingsQuery = useQuery({
     queryKey: clientQueryKeys.settings,
@@ -42,7 +43,7 @@ export default function ConfirmBookingScreen() {
   const date = typeof params.date === 'string'
     ? params.date
     : gymTime(dayjs(), timezone).format('YYYY-MM-DD');
-  const endDateExclusive = gymDate(date, timezone).add(1, 'day').format('YYYY-MM-DD');
+  const endDateExclusive = addGymDays(date, 1);
 
   const scheduleQuery = useQuery({
     queryKey: clientQueryKeys.schedule(date, endDateExclusive, timezone),
@@ -67,7 +68,7 @@ export default function ConfirmBookingScreen() {
   const isPending = session?.requestStatus === 'pending';
 
   const bookingMutation = useMutation({
-    mutationFn: ({ sessionKind, id }: { sessionKind: SessionKind; id: string }) => (
+    mutationFn: ({ sessionKind, id }: { sessionKind: SessionKind; id: number }) => (
       bookClientSession(sessionKind, id)
     ),
     onSuccess: async () => {
@@ -77,7 +78,7 @@ export default function ConfirmBookingScreen() {
         queryClient.invalidateQueries({ queryKey: clientQueryKeys.bookings(clientId) }),
         queryClient.invalidateQueries({ queryKey: clientQueryKeys.ptRequests(clientId) }),
       ]);
-      router.replace('/bookings' as Href);
+      router.replace('/bookings');
     },
     onError: () => {
       Alert.alert(
